@@ -152,11 +152,11 @@ PYEOF
 
 cmd_image_test() {
   local image_tag="${1:-}"
-  local runtime=""
+  SMOKE_RUNTIME=""
   if command -v docker >/dev/null 2>&1; then
-    runtime="docker"
+    SMOKE_RUNTIME="docker"
   elif command -v podman >/dev/null 2>&1; then
-    runtime="podman"
+    SMOKE_RUNTIME="podman"
   else
     echo "FEHLER: Weder docker noch podman gefunden." >&2
     exit 1
@@ -164,34 +164,37 @@ cmd_image_test() {
 
   if [ -z "$image_tag" ]; then
     image_tag="stonkarr:smoke-test"
-    echo "[dev] Baue OCI-Image ${image_tag} mit ${runtime} ..."
-    "$runtime" build -t "$image_tag" -f deploy/Dockerfile .
+    echo "[dev] Baue OCI-Image ${image_tag} mit ${SMOKE_RUNTIME} ..."
+    "$SMOKE_RUNTIME" build -t "$image_tag" -f deploy/Dockerfile .
   fi
 
-  local tmp_dir
-  tmp_dir="$(mktemp -d)"
-  local c1="stonkarr-smoke-1-$$"
-  local c2="stonkarr-smoke-2-$$"
+  SMOKE_TMP_DIR="$(mktemp -d)"
+  SMOKE_C1="stonkarr-smoke-1-$$"
+  SMOKE_C2="stonkarr-smoke-2-$$"
   local test_port="${SMOKE_PORT:-18088}"
 
   cleanup() {
-    "$runtime" rm -f "$c1" "$c2" >/dev/null 2>&1 || true
-    rm -rf "$tmp_dir" >/dev/null 2>&1 || true
+    if [ -n "${SMOKE_RUNTIME:-}" ]; then
+      "$SMOKE_RUNTIME" rm -f "${SMOKE_C1:-}" "${SMOKE_C2:-}" >/dev/null 2>&1 || true
+    fi
+    if [ -n "${SMOKE_TMP_DIR:-}" ]; then
+      rm -rf "$SMOKE_TMP_DIR" >/dev/null 2>&1 || true
+    fi
   }
   trap cleanup EXIT
 
-  mkdir -p "$tmp_dir/data" "$tmp_dir/secrets"
+  mkdir -p "$SMOKE_TMP_DIR/data" "$SMOKE_TMP_DIR/secrets"
   # Container laeuft als Unraid-UID 99:100 (nobody:users)
-  chmod 777 "$tmp_dir/data" "$tmp_dir/secrets"
+  chmod 777 "$SMOKE_TMP_DIR/data" "$SMOKE_TMP_DIR/secrets"
 
-  echo "[dev] Starte Container #1 (${c1}) auf 127.0.0.1:${test_port} ..."
-  "$runtime" run -d \
-    --name "$c1" \
+  echo "[dev] Starte Container #1 (${SMOKE_C1}) auf 127.0.0.1:${test_port} ..."
+  "$SMOKE_RUNTIME" run -d \
+    --name "$SMOKE_C1" \
     -p "127.0.0.1:${test_port}:8080" \
     -e DEMO_MODE=1 \
     -e REQUIRE_AUTH=0 \
-    -v "$tmp_dir/data:/data" \
-    -v "$tmp_dir/secrets:/secrets" \
+    -v "$SMOKE_TMP_DIR/data:/data" \
+    -v "$SMOKE_TMP_DIR/secrets:/secrets" \
     "$image_tag" >/dev/null
 
   SMOKE_URL="http://127.0.0.1:${test_port}" "$PY" - <<'PYEOF'
@@ -246,20 +249,20 @@ req_bk = urllib.request.Request(
 with urllib.request.urlopen(req_bk, timeout=10) as r:
     assert r.status == 201
     bk = json.loads(r.read().decode("utf-8"))
-    print(f"[smoke] Online-Backup erzeugt: {bk['backup']['name']}")
+    print(f"[smoke] Online-Backup erzeugt: {bk['backup']['filename']}")
 PYEOF
 
   echo "[dev] Stoppe Container #1 sauber (SIGTERM) und pruefe Neustart-Persistenz ..."
-  "$runtime" stop -t 10 "$c1" >/dev/null
-  "$runtime" rm "$c1" >/dev/null
+  "$SMOKE_RUNTIME" stop -t 10 "$SMOKE_C1" >/dev/null
+  "$SMOKE_RUNTIME" rm "$SMOKE_C1" >/dev/null
 
-  "$runtime" run -d \
-    --name "$c2" \
+  "$SMOKE_RUNTIME" run -d \
+    --name "$SMOKE_C2" \
     -p "127.0.0.1:${test_port}:8080" \
     -e DEMO_MODE=1 \
     -e REQUIRE_AUTH=0 \
-    -v "$tmp_dir/data:/data" \
-    -v "$tmp_dir/secrets:/secrets" \
+    -v "$SMOKE_TMP_DIR/data:/data" \
+    -v "$SMOKE_TMP_DIR/secrets:/secrets" \
     "$image_tag" >/dev/null
 
   SMOKE_URL="http://127.0.0.1:${test_port}" "$PY" - <<'PYEOF'

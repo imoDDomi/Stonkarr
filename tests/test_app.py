@@ -579,6 +579,7 @@ class TestHTTPServerEndToEnd(unittest.TestCase):
                 with urllib.request.urlopen(req_bk, timeout=5) as r:
                     self.assertEqual(r.status, 201)
                     bk = json.loads(r.read().decode("utf-8"))
+                    self.assertTrue(bk["backup"]["filename"].startswith("app-manual-"))
                     self.assertGreaterEqual(len(bk["backups"]), 1)
             finally:
                 server.shutdown()
