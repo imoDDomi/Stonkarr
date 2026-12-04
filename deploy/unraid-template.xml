@@ -1,0 +1,20 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>stonkarr</Name>
+  <Repository>ghcr.io/DEIN-GITHUB-NAME/stonkarr:stable</Repository>
+  <Registry>https://ghcr.io</Registry>
+  <Network>bridge</Network>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Overview>Stonkarr – Self-hosted taeglicher Aktien- &amp; Evidenz-Assistent (5 &amp; 20 Handelstage) mit lokaler SQLite-Datenbank, automatischem Boersentags-Scheduler, Online-Backups und Telegram/ntfy-Kurzfassung. Ersetze DEIN-GITHUB-NAME im Repository-Feld durch deinen GitHub-Benutzernamen in Kleinbuchstaben.</Overview>
+  <Category>Productivity: Tools:</Category>
+  <WebUI>http://[IP]:[PORT:8080]</WebUI>
+  <Icon>https://raw.githubusercontent.com/walkxcode/dashboard-icons/main/png/homebox.png</Icon>
+  <ExtraParams>--restart=unless-stopped --memory=1g --cpus=2</ExtraParams>
+  <Config Name="WebUI Port" Target="8080" Default="8088" Mode="tcp" Description="Lokaler Host-Port fuer die Weboberflaeche" Type="Port" Display="always" Required="true" Mask="false">8088</Config>
+  <Config Name="Datenverzeichnis (/data)" Target="/data" Default="/mnt/user/appdata/stonkarr/data" Mode="rw" Description="SQLite-Datenbank (WAL) und automatische Backups – bitte auf lokalem Cache/Pool betreiben (kein SMB/NFS)." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/stonkarr/data</Config>
+  <Config Name="Geheimnisverzeichnis (/secrets)" Target="/secrets" Default="/mnt/user/appdata/stonkarr/secrets" Mode="rw" Description="Getrenntes Verzeichnis fuer API-Keys, Admin-Login und Einmal-Setup-Key." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/stonkarr/secrets</Config>
+  <Config Name="Zeitzone" Target="TZ" Default="Europe/Berlin" Mode="" Description="IANA-Zeitzone fuer Container-Logs und Standard-Zeitplan" Type="Variable" Display="always" Required="true" Mask="false">Europe/Berlin</Config>
+  <Config Name="Login erforderlich" Target="REQUIRE_AUTH" Default="1" Mode="" Description="1 = Admin-Login + Einmal-Setup-Key aktiv (empfohlen), 0 = nur falls Zugang bereits anderweitig per Proxy/VPN abgesichert ist" Type="Variable" Display="always" Required="false" Mask="false">1</Config>
+  <Config Name="Externe URL (optional)" Target="EXTERNAL_BASE_URL" Default="" Mode="" Description="Optionaler Link fuer Telegram/ntfy-Benachrichtigungen (z. B. https://aktien.mein-vpn.local)" Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+</Container>

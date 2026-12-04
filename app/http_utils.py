@@ -1,0 +1,186 @@
+"""Sicherer HTTP-Client mit SSL-Auto-Konfiguration, SSRF-Schutz und Groessenlimits."""
+
+from __future__ import annotations
+
+import ipaddress
+import json
+import os
+import socket
+import ssl
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+from .config import USER_AGENT
+
+MAX_RESPONSE_BYTES = 2 * 1024 * 1024  # 2 MiB Schutzgrenze
+DEFAULT_TIMEOUT_SECONDS = 12.0
+
+
+class UnsafeUrlError(ValueError):
+    """Wird ausgeloest, wenn eine URL ein privates oder nicht erlaubtes Ziel adressiert."""
+
+
+@dataclass
+class HttpResponse:
+    url: str
+    status: int
+    body: bytes
+    content_type: str
+    elapsed_ms: int
+
+    def text(self, encoding: str = "utf-8") -> str:
+        return self.body.decode(encoding, errors="replace")
+
+    def json(self) -> Any:
+        return json.loads(self.text())
+
+
+def build_ssl_context() -> ssl.SSLContext:
+    """Erstellt einen SSL-Kontext fuer Linux-Container und macOS."""
+    paths = ssl.get_default_verify_paths()
+    if paths.cafile and Path(paths.cafile).exists():
+        return ssl.create_default_context()
+
+    for candidate in (
+        os.environ.get("SSL_CERT_FILE"),
+        "/etc/ssl/certs/ca-certificates.crt",
+        "/etc/pki/tls/certs/ca-bundle.crt",
+        "/etc/ssl/cert.pem",
+        "/private/etc/ssl/cert.pem",
+    ):
+        if candidate and Path(candidate).exists():
+            return ssl.create_default_context(cafile=candidate)
+
+    return ssl.create_default_context()
+
+
+def _is_disallowed_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return bool(
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+    )
+
+
+def validate_public_url(url: str, *, allow_private: bool = False) -> urllib.parse.ParseResult:
+    """Prueft Schema (nur http/https) und blockiert private, Loopback- und Link-Local-Ziele (T24)."""
+    parsed = urllib.parse.urlparse((url or "").strip())
+    if parsed.scheme not in ("http", "https"):
+        raise UnsafeUrlError(f"Nur http/https erlaubt, erhalten: {parsed.scheme!r}")
+    if not parsed.hostname:
+        raise UnsafeUrlError("Hostname fehlt in URL.")
+
+    if allow_private:
+        return parsed
+
+    host = parsed.hostname.lower().strip(".")
+    if host in ("localhost", "localhost.localdomain") or host.endswith(".local"):
+        raise UnsafeUrlError(f"Lokaler Hostname blockiert: {host}")
+
+    try:
+        ip_obj = ipaddress.ip_address(host)
+        if _is_disallowed_ip(ip_obj):
+            raise UnsafeUrlError(f"Nicht-oeffentliche IP blockiert: {host}")
+        return parsed
+    except ValueError:
+        pass
+
+    try:
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror:
+        return parsed
+
+    for _, _, _, _, sockaddr in infos:
+        try:
+            ip_obj = ipaddress.ip_address(sockaddr[0])
+        except ValueError:
+            continue
+        if _is_disallowed_ip(ip_obj):
+            raise UnsafeUrlError(f"Domain {host} loest auf interne IP {sockaddr[0]} auf.")
+
+    return parsed
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def __init__(self, allow_private: bool = False) -> None:
+        super().__init__()
+        self.allow_private = allow_private
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        absolute = urllib.parse.urljoin(req.full_url, newurl)
+        validate_public_url(absolute, allow_private=self.allow_private)
+        return super().redirect_request(req, fp, code, msg, headers, absolute)
+
+
+def fetch_url(
+    url: str,
+    *,
+    method: str = "GET",
+    headers: Optional[Dict[str, str]] = None,
+    json_body: Optional[Any] = None,
+    raw_body: Optional[bytes] = None,
+    timeout: float = DEFAULT_TIMEOUT_SECONDS,
+    max_bytes: int = MAX_RESPONSE_BYTES,
+    validate_ssrf: bool = True,
+    allow_private: bool = False,
+) -> HttpResponse:
+    """Fuehrt einen begrenzten HTTP(S)-Request aus und liefert Status, Inhalt und Latenz."""
+    if validate_ssrf:
+        validate_public_url(url, allow_private=allow_private)
+
+    req_headers: Dict[str, str] = {
+        "User-Agent": USER_AGENT,
+        "Accept": "application/json, application/xml, application/rss+xml, text/xml, text/html;q=0.8, */*;q=0.5",
+    }
+    if headers:
+        req_headers.update(headers)
+
+    data: Optional[bytes] = raw_body
+    if json_body is not None:
+        data = json.dumps(json_body).encode("utf-8")
+        req_headers.setdefault("Content-Type", "application/json")
+
+    request = urllib.request.Request(url, data=data, headers=req_headers, method=method)
+    ssl_ctx = build_ssl_context()
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPSHandler(context=ssl_ctx),
+        _SafeRedirectHandler(allow_private=allow_private),
+    )
+
+    started = time.monotonic()
+    try:
+        with opener.open(request, timeout=timeout) as resp:
+            raw = resp.read(max_bytes + 1)
+            if len(raw) > max_bytes:
+                raw = raw[:max_bytes]
+            elapsed_ms = int((time.monotonic() - started) * 1000)
+            return HttpResponse(
+                url=resp.geturl(),
+                status=int(getattr(resp, "status", 200)),
+                body=raw,
+                content_type=resp.headers.get("Content-Type", ""),
+                elapsed_ms=elapsed_ms,
+            )
+    except urllib.error.HTTPError as exc:
+        elapsed_ms = int((time.monotonic() - started) * 1000)
+        body = b""
+        try:
+            body = exc.read(min(max_bytes, 64 * 1024))
+        except Exception:
+            pass
+        return HttpResponse(
+            url=url,
+            status=int(exc.code),
+            body=body,
+            content_type=exc.headers.get("Content-Type", "") if exc.headers else "",
+            elapsed_ms=elapsed_ms,
+        )

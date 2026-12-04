@@ -1,0 +1,25 @@
+# Lokale Daten, Datenbanken und Geheimnisse (niemals ins Repository!)
+.local/
+.env
+.env.*
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+secrets.json
+auth.json
+setup_key.txt
+ghcr.pat
+*.pat
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# macOS / Editor
+.DS_Store
+.vscode/
+.idea/

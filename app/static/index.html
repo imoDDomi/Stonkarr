@@ -1,0 +1,490 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Stonkarr</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- Auth Overlay (nur aktiv bei REQUIRE_AUTH=1 z. B. auf Unraid) -->
+  <div id="auth-screen" class="auth-screen hidden">
+    <div class="card auth-card">
+      <h2 id="auth-title">Stonkarr – Anmeldung</h2>
+      <p id="auth-subtitle" class="muted small"></p>
+      <form id="auth-form" class="stack-sm">
+        <div class="field">
+          <label for="auth-user">Benutzername</label>
+          <input id="auth-user" required value="admin" autocomplete="username" />
+        </div>
+        <div class="field">
+          <label for="auth-pass">Passwort</label>
+          <input id="auth-pass" type="password" required autocomplete="current-password" placeholder="Mindestens 8 Zeichen" />
+        </div>
+        <div class="field hidden" id="auth-setup-key-wrap">
+          <label for="auth-setup-key">Einmal-Einrichtungsschluessel (aus <code>/secrets/setup_key.txt</code>)</label>
+          <input id="auth-setup-key" type="password" autocomplete="off" placeholder="Schluessel aus der lokalen Datei" />
+        </div>
+        <button id="auth-submit" class="btn btn-primary" type="submit">Anmelden</button>
+        <p id="auth-error" class="badge badge-error hidden"></p>
+      </form>
+    </div>
+  </div>
+
+  <div id="app-shell">
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div>
+          <h1>
+            Stonkarr
+            <span id="env-badge" class="badge badge-info">v1.0</span>
+          </h1>
+          <p class="subtitle" id="scheduler-subtitle">Taegliche aktienbasierte Entscheidungshilfe (5 &amp; 20 Handelstage)</p>
+        </div>
+        <div class="usage-pills" id="header-usage">
+          <span class="pill">Lade…</span>
+        </div>
+      </div>
+      <nav class="tabs" role="tablist">
+        <button class="tab active" data-tab="tab-today" type="button">Heute</button>
+        <button class="tab" data-tab="tab-journal" type="button">Prognosejournal</button>
+        <button class="tab" data-tab="tab-stocks" type="button">Depot &amp; Aktien</button>
+        <button class="tab" data-tab="tab-settings" type="button">Einstellungen &amp; Push</button>
+        <button class="tab" data-tab="tab-ops" type="button">Betrieb &amp; Backups</button>
+      </nav>
+    </header>
+
+    <main class="container">
+      <div id="toast" class="toast hidden" role="status"></div>
+
+      <!-- TAB 1: HEUTE -->
+      <section id="tab-today" class="tab-panel active">
+        <div class="card hero-bar">
+          <div>
+            <h2>Tagesbericht</h2>
+            <p class="muted small" id="today-status-line">
+              Wiederholtes Oeffnen dieser Seite verbraucht keine neuen KI-Aufrufe.
+            </p>
+          </div>
+          <div class="action-group">
+            <button id="btn-run-demo" class="btn btn-secondary" type="button">Demo-Lauf</button>
+            <button id="btn-run-live" class="btn btn-primary" type="button">Live-Lauf jetzt starten</button>
+          </div>
+        </div>
+
+        <div class="layout-two-col">
+          <aside class="sidebar">
+            <div class="card">
+              <h3>Berichtshistorie</h3>
+              <div id="runs-list" class="runs-list">
+                <p class="muted small">Noch keine Berichte gespeichert.</p>
+              </div>
+            </div>
+          </aside>
+
+          <div class="main-col">
+            <div id="report-empty" class="card empty-state">
+              <h3>Noch kein Tagesbericht vorhanden</h3>
+              <p class="muted">
+                Starte oben einen <strong>Live-Lauf</strong> (nachdem dein Gemini-Key unter <em>Einstellungen &amp; Push</em>
+                hinterlegt ist) oder teste sofort den <strong>Demo-Lauf</strong>.
+              </p>
+            </div>
+
+            <div id="report-view" class="hidden">
+              <div class="card" id="report-header-card"></div>
+              <div class="grid-2" id="report-highlights"></div>
+              <div id="report-validation-box" class="card hidden"></div>
+
+              <h3 class="section-title">Positionen &amp; Watchlist (5 &amp; 20 Handelstage)</h3>
+              <div id="report-stocks" class="stack"></div>
+
+              <h3 class="section-title">Neue Ideen ausserhalb deiner Liste (max. 3)</h3>
+              <div id="report-ideas" class="stack"></div>
+
+              <details class="card mt-md">
+                <summary><strong>Eigene Notiz / Bewertung zu diesem Bericht</strong></summary>
+                <form id="feedback-form" class="stack-sm mt-sm">
+                  <div class="grid-2-tight">
+                    <div class="field">
+                      <label for="fb-verdict">Urteil</label>
+                      <select id="fb-verdict">
+                        <option value="hilfreich">Hilfreich</option>
+                        <option value="teilweise" selected>Teilweise</option>
+                        <option value="unbrauchbar">Unbrauchbar</option>
+                      </select>
+                    </div>
+                    <div class="field">
+                      <label for="fb-rating">Note (1–5)</label>
+                      <select id="fb-rating">
+                        <option value="5">5 / 5</option>
+                        <option value="4" selected>4 / 5</option>
+                        <option value="3">3 / 5</option>
+                        <option value="2">2 / 5</option>
+                        <option value="1">1 / 5</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="checkbox-grid">
+                    <label><input type="checkbox" id="fb-sources" checked /> Quellen relevant</label>
+                    <label><input type="checkbox" id="fb-horizons" checked /> 5T &amp; 20T sauber getrennt</label>
+                    <label><input type="checkbox" id="fb-magnitude" checked /> Groessenordnung realistisch</label>
+                    <label><input type="checkbox" id="fb-nohallu" checked /> Keine Halluzinationen</label>
+                  </div>
+                  <div class="field">
+                    <label for="fb-notes">Notiz</label>
+                    <textarea id="fb-notes" rows="2"></textarea>
+                  </div>
+                  <div class="form-actions">
+                    <button class="btn btn-secondary btn-sm" type="submit">Bewertung speichern</button>
+                    <span id="fb-saved-hint" class="muted small"></span>
+                  </div>
+                </form>
+              </details>
+
+              <details class="card">
+                <summary><strong>Transparenz:</strong> Roh-Belegpaket, Quellenstatus &amp; Prompt-Vorschau</summary>
+                <div id="report-diagnostics" class="mt-sm"></div>
+                <h4>Uebergebene Belege</h4>
+                <div id="report-evidence-list"></div>
+                <h4>Prompt-Vorschau (gekuerzt, 0 private Depotdaten)</h4>
+                <pre id="report-prompt-preview" class="code-box"></pre>
+              </details>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: PROGNOSEJOURNAL -->
+      <section id="tab-journal" class="tab-panel">
+        <div class="card hero-bar">
+          <div>
+            <h2>Unveraenderliches Prognosejournal</h2>
+            <p class="muted small">
+              Jeder Bericht archiviert 5T- und 20T-Einschaetzungen vorab. Nach 5 bzw. 20 Handelstagen wird die echte
+              Kursentwicklung automatisch nachgetragen.
+            </p>
+          </div>
+          <div class="action-group">
+            <button id="btn-eval-forecasts" class="btn btn-secondary" type="button">Faellige Prognosen jetzt auswerten</button>
+          </div>
+        </div>
+
+        <div class="grid-2" id="journal-stats-cards"></div>
+
+        <div class="card">
+          <h3>Archivierte Prognosen</h3>
+          <div id="journal-table-wrap"></div>
+        </div>
+      </section>
+
+      <!-- TAB 3: DEPOT & AKTIEN -->
+      <section id="tab-stocks" class="tab-panel">
+        <div class="card" id="stocks-budget-card"></div>
+
+        <div class="card">
+          <div class="hero-bar">
+            <div>
+              <h3>Deine Aktien (Symbol &amp; Name reichen – Rest wird automatisch ermittelt)</h3>
+              <p class="muted small">Keine Stueckzahlen oder Geldbetraege noetig. Boersen-IDs, SEC-CIK und News-Suche laufen automatisch.</p>
+            </div>
+            <div class="action-group">
+              <button id="btn-enrich-all" class="btn btn-secondary btn-sm" type="button">Alle automatisch ergaenzen</button>
+            </div>
+          </div>
+          <div id="stocks-table-wrap"></div>
+
+          <details id="stock-editor-details" class="mt-md" open>
+            <summary><strong id="stock-form-title">+ Neue Aktie hinzufuegen (nur Symbol &amp; Name noetig)</strong></summary>
+            <form id="stock-form" class="stack-sm mt-sm">
+              <input type="hidden" id="st-edit-id" value="" />
+              <div class="grid-2-tight">
+                <div class="field">
+                  <label for="st-symbol">Symbol *</label>
+                  <input id="st-symbol" required placeholder="z. B. SONY, RHM, TUI1, NVDA" />
+                </div>
+                <div class="field">
+                  <label for="st-name">Unternehmensname *</label>
+                  <input id="st-name" required placeholder="z. B. Sony, TUI, Rheinmetall" />
+                </div>
+              </div>
+              <label class="inline-check">
+                <input id="st-holding" type="checkbox" checked />
+                Bestehende Depot-Position (sonst Watchlist-Kandidat)
+              </label>
+
+              <details id="stock-advanced-details" class="mt-sm">
+                <summary class="muted small"><strong>Erweiterte Felder (optional – werden automatisch ermittelt)</strong></summary>
+                <div class="stack-sm mt-sm">
+                  <div class="grid-3">
+                    <div class="field">
+                      <label for="st-market">Markt</label>
+                      <select id="st-market">
+                        <option value="">Automatisch erkennen</option>
+                        <option value="DE">DE (Xetra/Frankfurt -> EODHD)</option>
+                        <option value="US">US (NYSE/Nasdaq -> Alpaca)</option>
+                        <option value="EU">EU / Global (EODHD)</option>
+                      </select>
+                    </div>
+                    <div class="field">
+                      <label for="st-alpaca">Alpaca-Symbol (US / US-ADR)</label>
+                      <input id="st-alpaca" placeholder="automatisch" />
+                    </div>
+                    <div class="field">
+                      <label for="st-eodhd">EODHD-Symbol</label>
+                      <input id="st-eodhd" placeholder="automatisch" />
+                    </div>
+                  </div>
+                  <div class="grid-3">
+                    <div class="field">
+                      <label for="st-gdelt">News-Suchbegriff</label>
+                      <input id="st-gdelt" placeholder="automatisch aus Name" />
+                    </div>
+                    <div class="field">
+                      <label for="st-cik">SEC CIK (US &amp; ADRs)</label>
+                      <input id="st-cik" placeholder="automatisch" />
+                    </div>
+                    <div class="field">
+                      <label for="st-isin">ISIN</label>
+                      <input id="st-isin" placeholder="optional" />
+                    </div>
+                  </div>
+                  <div class="grid-3">
+                    <div class="field">
+                      <label for="st-sector">Sektor / Thema</label>
+                      <input id="st-sector" placeholder="optional" />
+                    </div>
+                    <div class="field">
+                      <label for="st-ir">IR-RSS-Feed URL</label>
+                      <input id="st-ir" placeholder="optional (https://…)" />
+                    </div>
+                    <div class="field">
+                      <label for="st-earnings">Naechste Quartalszahlen</label>
+                      <input id="st-earnings" placeholder="YYYY-MM-DD (optional)" />
+                    </div>
+                  </div>
+                  <div class="grid-3">
+                    <div class="field">
+                      <label for="st-mcap">Marktkapitalisierung</label>
+                      <input id="st-mcap" placeholder="optional" />
+                    </div>
+                    <div class="field">
+                      <label for="st-rev">Jahresumsatz</label>
+                      <input id="st-rev" placeholder="optional" />
+                    </div>
+                    <div class="field">
+                      <label for="st-summary">Kerngeschaeft</label>
+                      <input id="st-summary" placeholder="optional" />
+                    </div>
+                  </div>
+                </div>
+              </details>
+
+              <div class="form-actions">
+                <button id="st-submit-btn" class="btn btn-primary" type="submit">Aktie speichern (Rest automatisch)</button>
+                <button id="st-cancel-btn" class="btn btn-secondary hidden" type="button">Abbrechen</button>
+              </div>
+            </form>
+          </details>
+        </div>
+
+        <div class="card">
+          <h3>Allgemeine RSS- &amp; Branchenquellen</h3>
+          <div id="sources-table-wrap"></div>
+          <form id="source-form" class="inline-form mt-md">
+            <input id="src-name" required placeholder="Quellenname (z. B. ESuT)" />
+            <input id="src-url" required placeholder="https://…/feed/" />
+            <select id="src-lang">
+              <option value="de">DE</option>
+              <option value="en">EN</option>
+            </select>
+            <button class="btn btn-secondary" type="submit">+ RSS-Quelle</button>
+          </form>
+        </div>
+      </section>
+
+      <!-- TAB 4: EINSTELLUNGEN & PUSH -->
+      <section id="tab-settings" class="tab-panel">
+        <div class="grid-2">
+          <!-- API Keys & Push Tokens -->
+          <div class="card">
+            <h3>API-Schluessel &amp; Push-Tokens (<code>/secrets/secrets.json</code>, 0600)</h3>
+            <p class="muted small">Leer lassen behaelt den gespeicherten Wert. Nie im Klartext im Browser oder Git.</p>
+            <form id="secrets-form" class="stack-sm">
+              <div class="field">
+                <label for="sec-gemini">Gemini API Key <span id="status-gemini_api_key" class="badge"></span></label>
+                <input id="sec-gemini" type="password" autocomplete="off" placeholder="AIza…" />
+              </div>
+              <div class="field">
+                <label for="sec-alpaca-key">Alpaca Key ID (US / US-ADRs) <span id="status-alpaca_api_key" class="badge"></span></label>
+                <input id="sec-alpaca-key" type="password" autocomplete="off" placeholder="PK…" />
+              </div>
+              <div class="field">
+                <label for="sec-alpaca-sec">Alpaca Secret Key <span id="status-alpaca_api_secret" class="badge"></span></label>
+                <input id="sec-alpaca-sec" type="password" autocomplete="off" placeholder="Secret…" />
+              </div>
+              <div class="field">
+                <label for="sec-eodhd">EODHD API Key (DE/EU/HK/AU) <span id="status-eodhd_api_key" class="badge"></span></label>
+                <input id="sec-eodhd" type="password" autocomplete="off" placeholder="EODHD Free Key" />
+              </div>
+              <hr class="divider" />
+              <div class="field">
+                <label for="sec-tg">Telegram Bot-Token <span id="status-telegram_bot_token" class="badge"></span></label>
+                <input id="sec-tg" type="password" autocomplete="off" placeholder="123456:ABC… (von @BotFather)" />
+              </div>
+              <div class="field">
+                <label for="sec-ntfy">ntfy Bearer-Token (optional) <span id="status-ntfy_token" class="badge"></span></label>
+                <input id="sec-ntfy" type="password" autocomplete="off" placeholder="tk_… (optional)" />
+              </div>
+              <div class="field">
+                <label for="sec-discord">Discord Webhook-URL (optional) <span id="status-discord_webhook_url" class="badge"></span></label>
+                <input id="sec-discord" type="password" autocomplete="off" placeholder="https://discord.com/api/webhooks/…" />
+              </div>
+              <div class="form-actions">
+                <button class="btn btn-primary" type="submit">Schluessel speichern</button>
+              </div>
+            </form>
+          </div>
+
+          <!-- Zeitplan, KI & Push-Einstellungen -->
+          <div class="card">
+            <h3>Zeitplan, KI-Modell &amp; Handy-Benachrichtigungen</h3>
+            <form id="settings-form" class="stack-sm">
+              <label class="inline-check">
+                <input id="set-sched-enabled" type="checkbox" checked />
+                <strong>Automatischen taeglichen Boersentags-Lauf aktivieren</strong>
+              </label>
+              <div class="grid-3">
+                <div class="field">
+                  <label for="set-preset">Handelsfenster</label>
+                  <select id="set-preset">
+                    <option value="europe_close">Europa (Xetra, 17:15)</option>
+                    <option value="us_close">USA (NYSE, 15:45 NY)</option>
+                    <option value="custom">Eigene Zeit</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="set-tz">Zeitzone</label>
+                  <input id="set-tz" value="Europe/Berlin" />
+                </div>
+                <div class="field">
+                  <label for="set-time">Uhrzeit (HH:MM)</label>
+                  <input id="set-time" value="17:15" placeholder="17:15" />
+                </div>
+              </div>
+
+              <hr class="divider" />
+              <div class="grid-2-tight">
+                <div class="field">
+                  <label for="set-model">Gemini Hauptmodell</label>
+                  <input id="set-model" value="gemini-3.8-flash" />
+                </div>
+                <div class="field">
+                  <label for="set-fallback-model">Fallback-Modell (bei HTTP 503)</label>
+                  <input id="set-fallback-model" value="gemini-3.5-flash-lite" />
+                </div>
+              </div>
+              <div class="grid-3">
+                <div class="field">
+                  <label for="set-thinking">Reasoning</label>
+                  <select id="set-thinking">
+                    <option value="HIGH">HIGH</option>
+                    <option value="MEDIUM">MEDIUM</option>
+                    <option value="LOW">LOW</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="set-gemini-cap">Gemini Limit/Tag</label>
+                  <input id="set-gemini-cap" type="number" min="1" max="50" value="8" />
+                </div>
+                <div class="field">
+                  <label for="set-eodhd-cap">EODHD Limit/Tag</label>
+                  <input id="set-eodhd-cap" type="number" min="1" max="100" value="20" />
+                </div>
+              </div>
+
+              <hr class="divider" />
+              <label class="inline-check">
+                <input id="set-notify-enabled" type="checkbox" />
+                <strong>Kurzfassung nach Tageslauf automatisch ans Handy senden</strong>
+              </label>
+              <div class="field">
+                <label for="set-notify-mode">Zustellmodus</label>
+                <select id="set-notify-mode">
+                  <option value="daily_digest">Taegliche Kurzfassung (auch bei Enthaltung)</option>
+                  <option value="actionable_only">Nur bei Risiko-Warnung oder Tagesprioritaet</option>
+                </select>
+              </div>
+              <div class="grid-2-tight">
+                <label class="inline-check"><input id="set-tg-enabled" type="checkbox" /> Telegram aktivieren</label>
+                <div class="field">
+                  <label for="set-tg-chat">Telegram Chat-ID</label>
+                  <input id="set-tg-chat" placeholder="z. B. 123456789" />
+                </div>
+              </div>
+              <div class="grid-3">
+                <label class="inline-check"><input id="set-ntfy-enabled" type="checkbox" /> ntfy aktivieren</label>
+                <div class="field">
+                  <label for="set-ntfy-url">ntfy Server-URL</label>
+                  <input id="set-ntfy-url" value="https://ntfy.sh" />
+                </div>
+                <div class="field">
+                  <label for="set-ntfy-topic">ntfy Topic</label>
+                  <input id="set-ntfy-topic" placeholder="mein-topic" />
+                </div>
+              </div>
+              <div class="grid-2-tight">
+                <label class="inline-check"><input id="set-discord-enabled" type="checkbox" /> Discord aktivieren</label>
+                <label class="inline-check"><input id="set-priv-notify" type="checkbox" /> Lokalen LAN-ntfy/Webhook erlauben</label>
+              </div>
+
+              <div class="form-actions">
+                <button class="btn btn-primary" type="submit">Einstellungen speichern</button>
+                <button id="btn-test-notify" class="btn btn-secondary" type="button">Test-Nachricht senden</button>
+              </div>
+            </form>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Zustellprotokoll (Outbox)</h3>
+          <div id="outbox-table-wrap"></div>
+        </div>
+      </section>
+
+      <!-- TAB 5: BETRIEB & BACKUPS -->
+      <section id="tab-ops" class="tab-panel">
+        <div class="grid-2" id="ops-status-cards"></div>
+
+        <div class="card">
+          <div class="hero-bar">
+            <div>
+              <h3>Anbieter-Gesundheit pruefen</h3>
+              <p class="muted small">Prueft Live-Verbindung zu FX, Google News RSS, SEC EDGAR, RSS/IR, Alpaca, EODHD und Gemini.</p>
+            </div>
+            <div class="action-group">
+              <button id="btn-check-providers" class="btn btn-primary btn-sm" type="button">Alle Anbieter pruefen</button>
+            </div>
+          </div>
+          <div id="ops-providers-table"></div>
+        </div>
+
+        <div class="card">
+          <div class="hero-bar">
+            <div>
+              <h3>Automatische SQLite Online-Backups (<code>/data/backups/</code>)</h3>
+              <p class="muted small">Vor jedem Schema-Update und einmal taeglich wird automatisch ein WAL-sicheres Backup erstellt (Rotation: 14 Dateien).</p>
+            </div>
+            <div class="action-group">
+              <button id="btn-create-backup" class="btn btn-secondary btn-sm" type="button">Backup jetzt erstellen</button>
+            </div>
+          </div>
+          <div id="backups-table-wrap"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

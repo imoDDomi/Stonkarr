@@ -1,0 +1,303 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT_DIR"
+
+pick_python() {
+  if [ -n "${PYTHON_BIN:-}" ] && command -v "$PYTHON_BIN" >/dev/null 2>&1; then
+    echo "$PYTHON_BIN"
+    return
+  fi
+  for candidate in python3.12 python3.11 python3; do
+    if command -v "$candidate" >/dev/null 2>&1; then
+      echo "$candidate"
+      return
+    fi
+  done
+  echo "Kein Python 3 gefunden. Bitte Python 3.9+ installieren." >&2
+  exit 1
+}
+
+PY="$(pick_python)"
+
+cmd_setup() {
+  echo "[dev] Python: $("$PY" --version)"
+  "$PY" -c "import sys; assert sys.version_info >= (3, 9), f'Python 3.9+ erforderlich, gefunden: {sys.version}'"
+  mkdir -p "$ROOT_DIR/.local/backups" "$ROOT_DIR/.local/demo"
+  echo "[dev] Reine Python-Standardbibliothek – keine zusaetzlichen pip-Pakete erforderlich."
+  echo "[dev] Einrichtung abgeschlossen."
+}
+
+cmd_start() {
+  local port="${PORT:-8080}"
+  local host="${HOST:-127.0.0.1}"
+  echo "[dev] Starte Stonkarr (Lokal, Live-Profil) auf http://${host}:${port} ..."
+  APP_ENV=development \
+  REQUIRE_AUTH="${REQUIRE_AUTH:-0}" \
+  DEMO_MODE="${DEMO_MODE:-0}" \
+  DATA_DIR="${DATA_DIR:-$ROOT_DIR/.local}" \
+  SECRETS_DIR="${SECRETS_DIR:-$ROOT_DIR/.local}" \
+  exec "$PY" -m app.server --host "$host" --port "$port"
+}
+
+cmd_demo() {
+  local port="${PORT:-8081}"
+  local host="${HOST:-127.0.0.1}"
+  echo "[dev] Starte Stonkarr im isolierten Demo-Modus (0 externe API-Aufrufe) auf http://${host}:${port} ..."
+  APP_ENV=development \
+  REQUIRE_AUTH=0 \
+  DEMO_MODE=1 \
+  DATA_DIR="${DATA_DIR:-$ROOT_DIR/.local/demo}" \
+  SECRETS_DIR="${SECRETS_DIR:-$ROOT_DIR/.local/demo}" \
+  exec "$PY" -m app.server --host "$host" --port "$port"
+}
+
+cmd_test() {
+  echo "[dev] Starte Testsuite mit $("$PY" --version) ..."
+  "$PY" -m unittest discover -s tests -v
+}
+
+cmd_check() {
+  echo "[dev] 1/5 Python-Syntax & Bytecode-Pruefung ($("$PY" --version)) ..."
+  "$PY" -m compileall -q app tests
+
+  echo "[dev] 2/5 Lizenz- & Drittanbieter-Pruefung ..."
+  for req_file in LICENSE THIRD_PARTY_NOTICES.md deploy/Dockerfile deploy/unraid-template.xml; do
+    if [ ! -f "$ROOT_DIR/$req_file" ]; then
+      echo "FEHLER: Pflichtdatei fehlt: $req_file" >&2
+      exit 1
+    fi
+  done
+
+  echo "[dev] 3/5 Standardbibliothek-Only & Frontend-DOM-Pruefung ..."
+  "$PY" - <<'PYEOF'
+import ast
+import pathlib
+import re
+import sys
+
+root = pathlib.Path(".")
+stdlib = set(getattr(sys, "stdlib_module_names", ()))
+if not stdlib:
+    # Python 3.9 Fallback-Allowlist fuer die genutzte Standardbibliothek
+    stdlib = {
+        "__future__", "argparse", "base64", "calendar", "collections", "contextlib",
+        "dataclasses", "datetime", "email", "functools", "hashlib", "hmac", "html",
+        "http", "io", "ipaddress", "itertools", "json", "logging", "math",
+        "mimetypes", "os", "pathlib", "re", "secrets", "shutil", "signal", "socket",
+        "sqlite3", "ssl", "statistics", "sys", "tempfile", "threading", "time",
+        "typing", "urllib", "xml", "zoneinfo",
+    }
+
+bad_imports = []
+for py_file in sorted((root / "app").glob("*.py")):
+    tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                top = alias.name.split(".")[0]
+                if top not in stdlib and top != "app":
+                    bad_imports.append(f"{py_file}:{node.lineno} import {alias.name}")
+        elif isinstance(node, ast.ImportFrom):
+            if node.level == 0 and node.module:
+                top = node.module.split(".")[0]
+                if top not in stdlib and top != "app":
+                    bad_imports.append(f"{py_file}:{node.lineno} from {node.module}")
+
+if bad_imports:
+    print("FEHLER: Nicht-Standardbibliothek-Imports in app/ gefunden:", file=sys.stderr)
+    for item in bad_imports:
+        print("  -", item, file=sys.stderr)
+    sys.exit(1)
+
+html_text = (root / "app/static/index.html").read_text(encoding="utf-8")
+js_text = (root / "app/static/app.js").read_text(encoding="utf-8")
+defined_ids = set(re.findall(r'id="([^"]+)"', html_text)) | set(re.findall(r'id="([^"]+)"', js_text))
+js_ids = set(re.findall(r'getElementById\("([^"]+)"\)', js_text))
+missing_ids = sorted(js_ids - defined_ids)
+if missing_ids:
+    print(f"FEHLER: DOM-IDs in app.js fehlen in index.html: {missing_ids}", file=sys.stderr)
+    sys.exit(1)
+
+# Sicherstellen, dass keine externen CDNs in HTML/CSS eingebunden werden
+css_text = (root / "app/static/styles.css").read_text(encoding="utf-8")
+for name, content in [("index.html", html_text), ("styles.css", css_text)]:
+    ext = re.findall(r'(?:src|href|url)\s*=?\s*["\'\(]?(https?://[^"\'\)\s]+)', content)
+    if ext:
+        print(f"FEHLER: Externe Asset-URL in {name} gefunden: {ext}", file=sys.stderr)
+        sys.exit(1)
+
+print(f"OK: {len(list((root / 'app').glob('*.py')))} Module geprueft, {len(js_ids)} DOM-IDs abgeglichen, 0 externe CDNs.")
+PYEOF
+
+  echo "[dev] 4/5 Geheimnis- & Repo-Hygiene-Pruefung ..."
+  if [ -d "$ROOT_DIR/.git" ] && command -v git >/dev/null 2>&1; then
+    tracked_secrets="$(git ls-files | grep -E '(^\.local/|secrets\.json$|auth\.json$|setup_key\.txt$|\.pat$|\.sqlite)' || true)"
+    if [ -n "$tracked_secrets" ]; then
+      echo "FEHLER: Sensible lokale Dateien sind in Git getrackt:" >&2
+      echo "$tracked_secrets" >&2
+      exit 1
+    fi
+    if git grep -n -E 'AIzaSy[0-9A-Za-z_-]{20,}|ghp_[0-9A-Za-z]{20,}|github_pat_[0-9A-Za-z_]{20,}' -- ':!tests/*' ':!scripts/dev' >/dev/null 2>&1; then
+      echo "FEHLER: Moeglicher echter API-Key oder PAT im Repository gefunden!" >&2
+      exit 1
+    fi
+  fi
+
+  echo "[dev] 5/5 Unit- & Integrationstests ..."
+  cmd_test
+  echo "[dev] Alle Pruefungen erfolgreich bestanden."
+}
+
+cmd_image_test() {
+  local image_tag="${1:-}"
+  local runtime=""
+  if command -v docker >/dev/null 2>&1; then
+    runtime="docker"
+  elif command -v podman >/dev/null 2>&1; then
+    runtime="podman"
+  else
+    echo "FEHLER: Weder docker noch podman gefunden." >&2
+    exit 1
+  fi
+
+  if [ -z "$image_tag" ]; then
+    image_tag="stonkarr:smoke-test"
+    echo "[dev] Baue OCI-Image ${image_tag} mit ${runtime} ..."
+    "$runtime" build -t "$image_tag" -f deploy/Dockerfile .
+  fi
+
+  local tmp_dir
+  tmp_dir="$(mktemp -d)"
+  local c1="stonkarr-smoke-1-$$"
+  local c2="stonkarr-smoke-2-$$"
+  local test_port="${SMOKE_PORT:-18088}"
+
+  cleanup() {
+    "$runtime" rm -f "$c1" "$c2" >/dev/null 2>&1 || true
+    rm -rf "$tmp_dir" >/dev/null 2>&1 || true
+  }
+  trap cleanup EXIT
+
+  mkdir -p "$tmp_dir/data" "$tmp_dir/secrets"
+  # Container laeuft als Unraid-UID 99:100 (nobody:users)
+  chmod 777 "$tmp_dir/data" "$tmp_dir/secrets"
+
+  echo "[dev] Starte Container #1 (${c1}) auf 127.0.0.1:${test_port} ..."
+  "$runtime" run -d \
+    --name "$c1" \
+    -p "127.0.0.1:${test_port}:8080" \
+    -e DEMO_MODE=1 \
+    -e REQUIRE_AUTH=0 \
+    -v "$tmp_dir/data:/data" \
+    -v "$tmp_dir/secrets:/secrets" \
+    "$image_tag" >/dev/null
+
+  SMOKE_URL="http://127.0.0.1:${test_port}" "$PY" - <<'PYEOF'
+import json
+import os
+import sys
+import time
+import urllib.request
+
+base = os.environ["SMOKE_URL"]
+
+def wait_ready():
+    deadline = time.time() + 25.0
+    last_err = None
+    while time.time() < deadline:
+        try:
+            with urllib.request.urlopen(f"{base}/health/ready", timeout=2) as r:
+                if r.status == 200:
+                    data = json.loads(r.read().decode("utf-8"))
+                    if data.get("status") == "ok":
+                        return data
+        except Exception as exc:
+            last_err = exc
+        time.sleep(0.5)
+    raise RuntimeError(f"Container nicht bereit: {last_err}")
+
+ready = wait_ready()
+print("[smoke] Ready #1:", ready)
+
+with urllib.request.urlopen(f"{base}/health/live", timeout=3) as r:
+    assert r.status == 200
+
+req = urllib.request.Request(
+    f"{base}/api/v1/runs",
+    data=json.dumps({"mode": "demo"}).encode("utf-8"),
+    headers={"Content-Type": "application/json"},
+    method="POST",
+)
+with urllib.request.urlopen(req, timeout=15) as r:
+    assert r.status == 201
+    res = json.loads(r.read().decode("utf-8"))
+    run_id = res["run"]["id"]
+    assert res["run"]["status"] == "ok"
+    print(f"[smoke] Demo-Lauf #{run_id} erfolgreich erzeugt.")
+
+req_bk = urllib.request.Request(
+    f"{base}/api/v1/backups",
+    data=b"{}",
+    headers={"Content-Type": "application/json"},
+    method="POST",
+)
+with urllib.request.urlopen(req_bk, timeout=10) as r:
+    assert r.status == 201
+    bk = json.loads(r.read().decode("utf-8"))
+    print(f"[smoke] Online-Backup erzeugt: {bk['backup']['name']}")
+PYEOF
+
+  echo "[dev] Stoppe Container #1 sauber (SIGTERM) und pruefe Neustart-Persistenz ..."
+  "$runtime" stop -t 10 "$c1" >/dev/null
+  "$runtime" rm "$c1" >/dev/null
+
+  "$runtime" run -d \
+    --name "$c2" \
+    -p "127.0.0.1:${test_port}:8080" \
+    -e DEMO_MODE=1 \
+    -e REQUIRE_AUTH=0 \
+    -v "$tmp_dir/data:/data" \
+    -v "$tmp_dir/secrets:/secrets" \
+    "$image_tag" >/dev/null
+
+  SMOKE_URL="http://127.0.0.1:${test_port}" "$PY" - <<'PYEOF'
+import json
+import os
+import time
+import urllib.request
+
+base = os.environ["SMOKE_URL"]
+deadline = time.time() + 25.0
+while time.time() < deadline:
+    try:
+        with urllib.request.urlopen(f"{base}/health/ready", timeout=2) as r:
+            if r.status == 200:
+                break
+    except Exception:
+        time.sleep(0.5)
+
+with urllib.request.urlopen(f"{base}/api/v1/reports/latest", timeout=5) as r:
+    assert r.status == 200
+    latest = json.loads(r.read().decode("utf-8"))
+    assert latest["status"] == "ok"
+    assert latest["mode"] == "demo"
+    print(f"[smoke] Persistenz nach Neustart bestaetigt: Bericht #{latest['id']} weiterhin vorhanden.")
+PYEOF
+
+  echo "[dev] Container-Smoke-Test fuer ${image_tag} erfolgreich bestanden!"
+}
+
+case "${1:-}" in
+  setup) cmd_setup ;;
+  start) cmd_start ;;
+  demo) cmd_demo ;;
+  test) cmd_test ;;
+  check) cmd_check ;;
+  image-test) shift; cmd_image_test "${1:-}" ;;
+  *)
+    echo "Verwendung: ./scripts/dev {setup|start|demo|test|check|image-test [IMAGE_TAG]}" >&2
+    exit 2
+    ;;
+esac

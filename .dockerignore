@@ -1,0 +1,17 @@
+# Niemals lokale Daten, Geheimnisse oder Git-Historie ins Container-Image kopieren!
+.git/
+.gitignore
+.local/
+.env
+.env.*
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+secrets.json
+__pycache__/
+*.py[cod]
+.DS_Store
+tests/
+docs/
+spike/
+.github/

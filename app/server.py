@@ -1,0 +1,604 @@
+"""Produktions-Webserver fuer Stonkarr (Einzelcontainer, SIGTERM-fest, Auth/CSRF)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import mimetypes
+import re
+import signal
+import sys
+import threading
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Dict, Optional, Tuple
+from urllib.parse import urlparse
+
+from . import APP_NAME, __version__
+from .auth import AuthManager
+from .config import APP_ENV, BUILD_SHA, DEMO_MODE, EXTERNAL_BASE_URL, REQUIRE_AUTH, STATIC_DIR
+from .evidence import assert_no_private_leak, build_demo_evidence_packet, build_live_evidence_packet
+from .http_utils import UnsafeUrlError, validate_public_url
+from .llm import analyze_with_gemini, simulate_demo_analysis
+from .notifications import dispatch_report_notifications
+from .providers import calculate_eodhd_budget_projection, run_provider_health_checks
+from .resolver import resolve_stock_metadata
+from .scheduler import DailyScheduler, evaluate_due_forecasts
+from .scoring import validate_and_score_report
+from .secrets_store import SecretsStore
+from .storage import AppDatabase
+
+
+class AppContext:
+    """Kapselt Datenbank, Geheimnisse, Auth, Scheduler und Exklusivsperre fuer Tageslaeufe."""
+
+    def __init__(
+        self,
+        *,
+        db: Optional[AppDatabase] = None,
+        secrets: Optional[SecretsStore] = None,
+        auth: Optional[AuthManager] = None,
+        demo_mode: bool = DEMO_MODE,
+        start_scheduler: bool = True,
+    ) -> None:
+        self.db = db or AppDatabase()
+        self.secrets = secrets or SecretsStore()
+        self.auth = auth or AuthManager(require_auth=REQUIRE_AUTH and not demo_mode)
+        self.demo_mode = demo_mode
+        self.run_lock = threading.Lock()
+        self.scheduler = DailyScheduler(
+            self.db,
+            self.secrets,
+            run_callback=self._scheduled_run_callback,
+            demo_mode=self.demo_mode,
+        )
+        if start_scheduler:
+            self.scheduler.start()
+
+    def shutdown(self) -> None:
+        self.scheduler.stop()
+
+    def _scheduled_run_callback(self, mode: str, target_date_local: str) -> Dict[str, Any]:
+        return self.execute_analysis_run(
+            mode=mode,
+            trigger_source="scheduled",
+            run_date_local=target_date_local,
+            notify=True,
+        )
+
+    def execute_analysis_run(
+        self,
+        mode: str = "live",
+        *,
+        trigger_source: str = "manual",
+        run_date_local: str = "",
+        notify: bool = False,
+    ) -> Dict[str, Any]:
+        if mode not in ("demo", "live"):
+            raise ValueError("Modus muss 'demo' oder 'live' sein.")
+        if self.demo_mode and mode == "live":
+            raise ValueError("Im Demo-Profil sind Live-Laeufe deaktiviert. Nutze den Demo-Lauf.")
+
+        if not self.run_lock.acquire(blocking=False):
+            raise RuntimeError("Es laeuft bereits eine Analyse. Bitte kurz warten.")
+
+        try:
+            settings = self.db.get_settings()
+            model = str(settings.get("gemini_model", "gemini-3.8-flash"))
+            fallback_model = str(settings.get("gemini_fallback_model", "gemini-3.5-flash-lite")).strip()
+            thinking = str(settings.get("gemini_thinking_level", "HIGH"))
+            cap = int(settings.get("gemini_daily_request_cap", 8))
+
+            if mode == "live":
+                g_key = self.secrets.get("gemini_api_key")
+                if not g_key:
+                    raise ValueError(
+                        "Fuer den Live-Lauf wird ein Gemini-API-Key benoetigt (Tab 'Einstellungen & Push') – "
+                        "oder starte den Demo-Lauf ohne API-Key."
+                    )
+                used_req = int(self.db.get_today_usage().get("gemini", {}).get("requests_count", 0))
+                if used_req >= cap:
+                    raise ValueError(
+                        f"Lokales Gemini-Tageslimit erreicht ({used_req}/{cap} Anfragen). "
+                        "Keine weitere Anfrage gesendet (T14)."
+                    )
+                evidence_packet = build_live_evidence_packet(self.db, self.secrets)
+            else:
+                evidence_packet = build_demo_evidence_packet(self.db)
+
+            leaks = assert_no_private_leak(evidence_packet, self.secrets)
+            if leaks:
+                raise RuntimeError("Datenschutz-Schutz ausgeloest: " + "; ".join(leaks))
+
+            if mode == "live":
+                llm_res = analyze_with_gemini(
+                    self.secrets.get("gemini_api_key"),
+                    evidence_packet,
+                    model=model,
+                    thinking_level=thinking,
+                    fallback_model=fallback_model,
+                )
+                self.db.record_usage(
+                    "gemini",
+                    units=1,
+                    requests=1,
+                    input_tokens=int(llm_res.get("input_tokens", 0)),
+                    output_tokens=int(llm_res.get("output_tokens", 0)),
+                    thinking_tokens=int(llm_res.get("thinking_tokens", 0)),
+                )
+            else:
+                llm_res = simulate_demo_analysis(evidence_packet)
+
+            actual_model_used = str(llm_res.get("model_used") or model) if mode == "live" else "demo-simulator"
+            diag = evidence_packet.get("diagnostics", {})
+
+            if not llm_res.get("ok"):
+                return self.db.save_analysis_run(
+                    mode=mode,
+                    model_used=actual_model_used,
+                    thinking_level=thinking,
+                    status="error",
+                    stocks_count=len(evidence_packet.get("stocks", [])),
+                    evidence_count=int(diag.get("total_evidence", 0)),
+                    paywall_ratio=float(diag.get("paywall_ratio", 0.0)),
+                    validation_issues_count=1,
+                    latency_ms=int(llm_res.get("latency_ms", 0)),
+                    input_tokens=int(llm_res.get("input_tokens", 0)),
+                    output_tokens=int(llm_res.get("output_tokens", 0)),
+                    thinking_tokens=int(llm_res.get("thinking_tokens", 0)),
+                    macro=evidence_packet.get("macro", {}),
+                    evidence=evidence_packet,
+                    report={"error": llm_res.get("error", "Unbekannter KI-Fehler")},
+                    raw_prompt_preview=str(llm_res.get("prompt_preview", "")),
+                    trigger_source=trigger_source,
+                    run_date_local=run_date_local,
+                )
+
+            scored_report = validate_and_score_report(evidence_packet, llm_res["parsed"])
+            saved = self.db.save_analysis_run(
+                mode=mode,
+                model_used=actual_model_used,
+                thinking_level=thinking,
+                status="ok",
+                stocks_count=len(evidence_packet.get("stocks", [])),
+                evidence_count=int(diag.get("total_evidence", 0)),
+                paywall_ratio=float(diag.get("paywall_ratio", 0.0)),
+                validation_issues_count=len(scored_report.get("validation_issues", [])),
+                latency_ms=int(llm_res.get("latency_ms", 0)),
+                input_tokens=int(llm_res.get("input_tokens", 0)),
+                output_tokens=int(llm_res.get("output_tokens", 0)),
+                thinking_tokens=int(llm_res.get("thinking_tokens", 0)),
+                macro=evidence_packet.get("macro", {}),
+                evidence=evidence_packet,
+                report=scored_report,
+                raw_prompt_preview=str(llm_res.get("prompt_preview", "")),
+                trigger_source=trigger_source,
+                run_date_local=run_date_local,
+            )
+
+            # Zustellung erst nach konsistenter Speicherung des Berichts!
+            if notify and mode == "live" and not self.demo_mode:
+                try:
+                    dispatch_report_notifications(self.db, self.secrets, saved, force_test=False)
+                except Exception:
+                    pass
+            return saved
+        finally:
+            self.run_lock.release()
+
+
+def make_handler(ctx: AppContext):
+    class AppRequestHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            print(f"[app] {self.address_string()} - {format % args}", flush=True)
+
+        def _send_json(self, data: Any, status: int = HTTPStatus.OK, *, extra_headers: Optional[Dict[str, str]] = None) -> None:
+            raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            if extra_headers:
+                for k, v in extra_headers.items():
+                    self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _send_file(self, path: Path) -> None:
+            if not path.exists() or not path.is_file():
+                self._send_json({"error": "Nicht gefunden"}, HTTPStatus.NOT_FOUND)
+                return
+            mime, _ = mimetypes.guess_type(str(path))
+            content_type = mime or "application/octet-stream"
+            if content_type.startswith("text/") or content_type.endswith("javascript"):
+                content_type += "; charset=utf-8"
+            raw = path.read_bytes()
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _read_json_body(self) -> Dict[str, Any]:
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            if length > 2 * 1024 * 1024:
+                raise ValueError("Anfrage zu gross.")
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            if not raw.strip():
+                return {}
+            parsed = json.loads(raw.decode("utf-8"))
+            if not isinstance(parsed, dict):
+                raise ValueError("JSON-Objekt erwartet.")
+            return parsed
+
+        def _check_auth(self, *, write: bool = False) -> bool:
+            cookie = self.headers.get("Cookie", "")
+            csrf = self.headers.get("X-CSRF-Token", "")
+            if not ctx.auth.is_request_authorized(cookie, require_csrf=write, csrf_header=csrf):
+                self._send_json({"error": "Anmeldung erforderlich."}, HTTPStatus.UNAUTHORIZED)
+                return False
+            return True
+
+        def do_GET(self) -> None:  # noqa: N802
+            path = urlparse(self.path).path
+
+            # Oeffentliche Health- & Auth-Status-Endpunkte (ohne sensible Details)
+            if path == "/health/live":
+                self._send_json({"status": "ok", "app": APP_NAME, "version": __version__, "build_sha": BUILD_SHA})
+                return
+
+            if path == "/health/ready":
+                self._send_json(
+                    {
+                        "status": "ok",
+                        "version": __version__,
+                        "schema_version": ctx.db.schema_version,
+                        "scheduler_running": ctx.scheduler.status()["running"],
+                        "demo_mode": ctx.demo_mode,
+                    }
+                )
+                return
+
+            if path == "/api/v1/auth/status":
+                self._send_json(ctx.auth.status(self.headers.get("Cookie", "")))
+                return
+
+            if path in ("/", "/index.html"):
+                self._send_file(STATIC_DIR / "index.html")
+                return
+            if path in ("/styles.css", "/app.js"):
+                self._send_file(STATIC_DIR / path.lstrip("/"))
+                return
+
+            if not self._check_auth(write=False):
+                return
+
+            if path == "/api/v1/state":
+                settings = ctx.db.get_settings()
+                stocks = ctx.db.list_stocks()
+                eodhd_cap = int(settings.get("eodhd_daily_units_cap", 20))
+                self._send_json(
+                    {
+                        "version": __version__,
+                        "build_sha": BUILD_SHA,
+                        "app_env": APP_ENV,
+                        "demo_mode": ctx.demo_mode,
+                        "external_base_url": EXTERNAL_BASE_URL,
+                        "schema_version": ctx.db.schema_version,
+                        "auth": ctx.auth.status(self.headers.get("Cookie", "")),
+                        "settings": settings,
+                        "secrets": ctx.secrets.status_summary(),
+                        "stocks": stocks,
+                        "sources": ctx.db.list_sources(),
+                        "provider_checks": ctx.db.get_latest_provider_checks(),
+                        "runs": ctx.db.list_analysis_runs(limit=30),
+                        "today_usage": ctx.db.get_today_usage(),
+                        "eodhd_projection": calculate_eodhd_budget_projection(stocks, daily_cap=eodhd_cap),
+                        "scheduler": ctx.scheduler.status(),
+                        "forecasts": ctx.db.list_forecasts(limit=60),
+                        "forecast_stats": ctx.db.get_forecast_stats(),
+                        "notifications": ctx.db.list_notifications(limit=25),
+                        "backups": ctx.db.list_backups(),
+                    }
+                )
+                return
+
+            if path == "/api/v1/reports/latest":
+                latest = ctx.db.get_latest_ok_run()
+                if not latest:
+                    self._send_json({"error": "Noch kein Bericht vorhanden"}, HTTPStatus.NOT_FOUND)
+                    return
+                self._send_json(latest)
+                return
+
+            m_run = re.fullmatch(r"/api/v1/runs/(\d+)", path)
+            if m_run:
+                run = ctx.db.get_analysis_run(int(m_run.group(1)))
+                if not run:
+                    self._send_json({"error": "Analyselauf nicht gefunden"}, HTTPStatus.NOT_FOUND)
+                    return
+                self._send_json(run)
+                return
+
+            self._send_json({"error": "Route nicht gefunden"}, HTTPStatus.NOT_FOUND)
+
+        def do_POST(self) -> None:  # noqa: N802
+            path = urlparse(self.path).path
+            try:
+                body = self._read_json_body()
+            except Exception as exc:
+                self._send_json({"error": f"Ungueltiges JSON: {exc}"}, HTTPStatus.BAD_REQUEST)
+                return
+
+            is_https = (self.headers.get("X-Forwarded-Proto", "").lower() == "https") or EXTERNAL_BASE_URL.startswith("https://")
+
+            try:
+                # Auth-Routen (ohne vorherige Session)
+                if path == "/api/v1/auth/setup":
+                    sid, csrf = ctx.auth.setup_admin(
+                        str(body.get("username", "admin")),
+                        str(body.get("password", "")),
+                        str(body.get("setup_key", "")),
+                    )
+                    self._send_json(
+                        {"ok": True, "csrf_token": csrf},
+                        extra_headers={"Set-Cookie": ctx.auth.build_set_cookie_header(sid, secure=is_https)},
+                    )
+                    return
+
+                if path == "/api/v1/auth/login":
+                    sid, csrf = ctx.auth.login(str(body.get("username", "")), str(body.get("password", "")))
+                    self._send_json(
+                        {"ok": True, "csrf_token": csrf},
+                        extra_headers={"Set-Cookie": ctx.auth.build_set_cookie_header(sid, secure=is_https)},
+                    )
+                    return
+
+                if path == "/api/v1/auth/logout":
+                    ctx.auth.logout(self.headers.get("Cookie", ""))
+                    self._send_json({"ok": True}, extra_headers={"Set-Cookie": ctx.auth.build_clear_cookie_header()})
+                    return
+
+                if not self._check_auth(write=True):
+                    return
+
+                if path == "/api/v1/settings":
+                    # Wenn Webhook/ntfy-URL gesetzt wird, SSRF-pruefen (ausser allow_private_notify_hosts aktiv)
+                    allow_priv = bool(body.get("allow_private_notify_hosts", ctx.db.get_settings().get("allow_private_notify_hosts", False)))
+                    for ukey in ("ntfy_url", "webhook_url"):
+                        uval = str(body.get(ukey, "")).strip()
+                        if uval:
+                            validate_public_url(uval, allow_private=allow_priv)
+                    updated = ctx.db.update_settings(body)
+                    self._send_json({"settings": updated, "scheduler": ctx.scheduler.status()})
+                    return
+
+                if path == "/api/v1/secrets":
+                    summary = ctx.secrets.save_updates(body)
+                    self._send_json({"secrets": summary})
+                    return
+
+                if path == "/api/v1/stocks":
+                    ir_url = str(body.get("ir_feed_url", "")).strip()
+                    if ir_url:
+                        validate_public_url(ir_url)
+                    settings = ctx.db.get_settings()
+                    enriched = resolve_stock_metadata(
+                        body,
+                        secrets=ctx.secrets,
+                        allow_network=not ctx.demo_mode,
+                        force_refresh=False,
+                        user_agent=str(settings.get("sec_user_agent") or ""),
+                    )
+                    source_tag = enriched.pop("_resolution_source", "")
+                    saved = ctx.db.upsert_stock(enriched)
+                    self._send_json({"stock": saved, "resolution_source": source_tag}, HTTPStatus.CREATED)
+                    return
+
+                if path == "/api/v1/stocks/enrich-all":
+                    settings = ctx.db.get_settings()
+                    ua = str(settings.get("sec_user_agent") or "")
+                    updated_stocks = []
+                    for st in ctx.db.list_stocks():
+                        enriched = resolve_stock_metadata(
+                            st,
+                            secrets=ctx.secrets,
+                            allow_network=not ctx.demo_mode,
+                            force_refresh=True,
+                            user_agent=ua,
+                        )
+                        enriched.pop("_resolution_source", None)
+                        updated_stocks.append(ctx.db.update_stock(int(st["id"]), enriched))
+                    self._send_json({"updated_count": len(updated_stocks), "stocks": updated_stocks})
+                    return
+
+                m_toggle_stock = re.fullmatch(r"/api/v1/stocks/(\d+)/toggle", path)
+                if m_toggle_stock:
+                    ok = ctx.db.toggle_stock(int(m_toggle_stock.group(1)), bool(body.get("enabled", True)))
+                    self._send_json({"ok": ok})
+                    return
+
+                if path == "/api/v1/sources":
+                    url = str(body.get("url", "")).strip()
+                    validate_public_url(url)
+                    saved = ctx.db.add_source(body)
+                    self._send_json({"source": saved}, HTTPStatus.CREATED)
+                    return
+
+                m_toggle_src = re.fullmatch(r"/api/v1/sources/(\d+)/toggle", path)
+                if m_toggle_src:
+                    ok = ctx.db.toggle_source(int(m_toggle_src.group(1)), bool(body.get("enabled", True)))
+                    self._send_json({"ok": ok})
+                    return
+
+                if path == "/api/v1/providers/check":
+                    only_provider = body.get("provider")
+                    simulate = bool(body.get("simulate", False)) or ctx.demo_mode
+                    checks = run_provider_health_checks(ctx.db, ctx.secrets, only_provider=only_provider, simulate=simulate)
+                    self._send_json({"checks": checks, "latest_checks": ctx.db.get_latest_provider_checks()})
+                    return
+
+                if path == "/api/v1/runs":
+                    mode = str(body.get("mode", "demo" if ctx.demo_mode else "live")).strip().lower()
+                    notify = bool(body.get("notify", False))
+                    run = ctx.execute_analysis_run(mode=mode, trigger_source="manual", notify=notify)
+                    self._send_json({"run": run, "today_usage": ctx.db.get_today_usage()}, HTTPStatus.CREATED)
+                    return
+
+                m_fb = re.fullmatch(r"/api/v1/runs/(\d+)/feedback", path)
+                if m_fb:
+                    fb = ctx.db.save_feedback(int(m_fb.group(1)), body)
+                    self._send_json({"feedback": fb})
+                    return
+
+                if path == "/api/v1/forecasts/evaluate":
+                    if ctx.demo_mode:
+                        self._send_json({"evaluated_count": 0, "note": "Im Demo-Modus deaktiviert."})
+                        return
+                    cnt = evaluate_due_forecasts(ctx.db, ctx.secrets)
+                    self._send_json({"evaluated_count": cnt, "forecast_stats": ctx.db.get_forecast_stats()})
+                    return
+
+                if path == "/api/v1/notifications/test":
+                    if ctx.demo_mode:
+                        raise ValueError("Im Demo-Modus werden keine echten Push-Nachrichten gesendet.")
+                    latest = ctx.db.get_latest_ok_run()
+                    if not latest:
+                        latest = {
+                            "id": None,
+                            "run_date_local": "TEST",
+                            "mode": "demo",
+                            "report": {
+                                "risk_warnings": [],
+                                "daily_opportunity_priority": None,
+                                "stocks": [],
+                                "new_ideas": [],
+                            },
+                        }
+                    sent = dispatch_report_notifications(ctx.db, ctx.secrets, latest, force_test=True)
+                    if not sent:
+                        raise ValueError("Kein Benachrichtigungskanal aktiviert (Telegram, ntfy, Discord oder Webhook aktivieren).")
+                    self._send_json({"results": sent})
+                    return
+
+                if path == "/api/v1/backups":
+                    info = ctx.db.create_backup(tag="manual")
+                    self._send_json({"backup": info, "backups": ctx.db.list_backups()}, HTTPStatus.CREATED)
+                    return
+
+                self._send_json({"error": "Route nicht gefunden"}, HTTPStatus.NOT_FOUND)
+            except (ValueError, UnsafeUrlError) as exc:
+                self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+            except RuntimeError as exc:
+                self._send_json({"error": str(exc)}, HTTPStatus.CONFLICT)
+            except Exception as exc:
+                self._send_json({"error": f"Interner Fehler: {exc}"}, HTTPStatus.INTERNAL_SERVER_ERROR)
+
+        def do_PUT(self) -> None:  # noqa: N802
+            path = urlparse(self.path).path
+            if not self._check_auth(write=True):
+                return
+            try:
+                body = self._read_json_body()
+            except Exception as exc:
+                self._send_json({"error": f"Ungueltiges JSON: {exc}"}, HTTPStatus.BAD_REQUEST)
+                return
+
+            try:
+                m_stock = re.fullmatch(r"/api/v1/stocks/(\d+)", path)
+                if m_stock:
+                    ir_url = str(body.get("ir_feed_url", "")).strip()
+                    if ir_url:
+                        validate_public_url(ir_url)
+                    settings = ctx.db.get_settings()
+                    force_resolve = bool(body.pop("auto_resolve", False))
+                    enriched = resolve_stock_metadata(
+                        body,
+                        secrets=ctx.secrets,
+                        allow_network=not ctx.demo_mode,
+                        force_refresh=force_resolve,
+                        user_agent=str(settings.get("sec_user_agent") or ""),
+                    )
+                    enriched.pop("_resolution_source", None)
+                    saved = ctx.db.update_stock(int(m_stock.group(1)), enriched)
+                    self._send_json({"stock": saved})
+                    return
+
+                self._send_json({"error": "Route nicht gefunden"}, HTTPStatus.NOT_FOUND)
+            except (ValueError, UnsafeUrlError) as exc:
+                self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+            except Exception as exc:
+                self._send_json({"error": f"Interner Fehler: {exc}"}, HTTPStatus.INTERNAL_SERVER_ERROR)
+
+        def do_DELETE(self) -> None:  # noqa: N802
+            path = urlparse(self.path).path
+            if not self._check_auth(write=True):
+                return
+
+            m_stock = re.fullmatch(r"/api/v1/stocks/(\d+)", path)
+            if m_stock:
+                self._send_json({"ok": ctx.db.delete_stock(int(m_stock.group(1)))})
+                return
+
+            m_src = re.fullmatch(r"/api/v1/sources/(\d+)", path)
+            if m_src:
+                self._send_json({"ok": ctx.db.delete_source(int(m_src.group(1)))})
+                return
+
+            self._send_json({"error": "Route nicht gefunden"}, HTTPStatus.NOT_FOUND)
+
+    return AppRequestHandler
+
+
+class _ReusableThreadingHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+
+
+def create_server(host: str = "127.0.0.1", port: int = 8080, ctx: Optional[AppContext] = None) -> Tuple[ThreadingHTTPServer, AppContext]:
+    app_ctx = ctx or AppContext()
+    server = _ReusableThreadingHTTPServer((host, port), make_handler(app_ctx))
+    server.daemon_threads = True
+    return server, app_ctx
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=f"{APP_NAME} v{__version__}")
+    parser.add_argument("--host", default="0.0.0.0" if APP_ENV == "production" else "127.0.0.1")
+    parser.add_argument("--port", type=int, default=8080)
+    args = parser.parse_args()
+
+    server, app_ctx = create_server(host=args.host, port=args.port)
+
+    def _graceful_stop(signum: int, _frame: Any) -> None:
+        print(f"[app] Signal {signum} empfangen – fahre Scheduler und Webserver sauber herunter…", flush=True)
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, _graceful_stop)
+    signal.signal(signal.SIGINT, _graceful_stop)
+
+    print(
+        f"[app] {APP_NAME} v{__version__} ({BUILD_SHA}) gestartet auf http://{args.host}:{args.port} "
+        f"(env={APP_ENV}, demo={app_ctx.demo_mode}, auth={app_ctx.auth.require_auth})",
+        flush=True,
+    )
+    if app_ctx.auth.require_auth and not app_ctx.auth.is_initialized():
+        print(
+            f"[app] Ersteinrichtung: Einmal-Setup-Schluessel liegt in {app_ctx.auth.setup_key_path}",
+            flush=True,
+        )
+
+    try:
+        server.serve_forever()
+    finally:
+        app_ctx.shutdown()
+        server.server_close()
+        print("[app] Sauber beendet.", flush=True)
+        sys.exit(0)
+
+
+if __name__ == "__main__":
+    main()
