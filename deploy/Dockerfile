@@ -3,7 +3,7 @@ FROM python:3.12-slim
 ARG BUILD_SHA=dev
 
 LABEL org.opencontainers.image.title="Stonkarr" \
-      org.opencontainers.image.description="Self-hosted taeglicher Aktien- & Evidenz-Assistent (5T/20T) fuer Unraid" \
+      org.opencontainers.image.description="Self-hosted daily equity intelligence & briefing assistant (5D/20D) for Unraid" \
       org.opencontainers.image.licenses="MIT"
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -15,12 +15,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     TZ=Europe/Berlin \
     BUILD_SHA=${BUILD_SHA}
 
-# Nur System-Zeitzonen (IANA Europe/Berlin & America/New_York) und aktuelle Root-CA-Zertifikate
+# Install IANA timezone database and up-to-date root CA certificates only
 RUN apt-get update \
     && apt-get install -y --no-install-recommends tzdata ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-# Unraid-kompatibler nicht-privilegierter Benutzer (UID 99 / GID 100 = nobody:users)
+# Unraid-compatible non-root user (UID 99 / GID 100 = nobody:users)
 RUN mkdir -p /opt/app /data /secrets /import \
     && chown -R 99:100 /opt/app /data /secrets /import
 

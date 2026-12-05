@@ -17,7 +17,13 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from .config import IMPORT_DIR
-from .resolver import KNOWN_ISIN_TO_KEY, KNOWN_NAME_TO_KEY, _normalize_company_name, resolve_stock_metadata
+from .resolver import (
+    KNOWN_ISIN_TO_KEY,
+    KNOWN_NAME_TO_KEY,
+    _normalize_company_name,
+    enrich_all_stocks,
+    resolve_stock_metadata,
+)
 from .secrets_store import SecretsStore
 from .storage import AppDatabase
 
@@ -319,6 +325,12 @@ def apply_tr_import(
                 match["enabled"] = False
                 disabled_syms.append(match["symbol"])
 
+    # Direkt nach CSV-Import 'Alle automatisch ergaenzen' ausfuehren, damit neue & bestehende Aktien sofort vollstaendig sind
+    enriched_count = 0
+    if added_syms or updated_syms or parsed["active_holdings"]:
+        enriched_list = enrich_all_stocks(db, secrets, allow_network=allow_network)
+        enriched_count = len(enriched_list)
+
     active_all = [
         _derive_symbol_for_item(i) for i in parsed["active_holdings"]
     ]
@@ -327,6 +339,8 @@ def apply_tr_import(
         f"{len(updated_syms)} aktualisiert",
         f"{len(disabled_syms)} verkauft/deaktiviert",
     ]
+    if enriched_count > 0:
+        summary_parts.append(f"{enriched_count} automatisch ergaenzt")
     if parsed["ignored_funds_count"] > 0:
         summary_parts.append(f"{parsed['ignored_funds_count']} ETF(s) ignoriert")
     summary = "Trade-Republic-Import: " + ", ".join(summary_parts) + "."
@@ -347,6 +361,7 @@ def apply_tr_import(
         "added": added_syms,
         "updated": updated_syms,
         "disabled": disabled_syms,
+        "enriched_count": enriched_count,
         "ignored_funds_count": int(parsed["ignored_funds_count"]),
         "summary": summary,
         "event": event,

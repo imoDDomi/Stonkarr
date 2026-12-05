@@ -375,3 +375,32 @@ def resolve_stock_metadata(
 
     out["_resolution_source"] = resolution_source
     return out
+
+
+def enrich_all_stocks(
+    db: Any,
+    secrets: Optional[SecretsStore] = None,
+    *,
+    allow_network: bool = True,
+) -> List[Dict[str, Any]]:
+    """Fuehrt 'Alle automatisch ergaenzen' fuer saemtliche gespeicherten Aktien aus."""
+    settings = db.get_settings()
+    ua = str(settings.get("sec_user_agent") or USER_AGENT)
+    updated_stocks: List[Dict[str, Any]] = []
+    for st in db.list_stocks():
+        enriched = resolve_stock_metadata(
+            st,
+            secrets=secrets,
+            allow_network=allow_network,
+            force_refresh=True,
+            user_agent=ua,
+        )
+        enriched.pop("_resolution_source", None)
+        try:
+            saved = db.update_stock(int(st["id"]), enriched)
+        except ValueError:
+            # Falls das aufgeloeste Symbol schon bei einem anderen Eintrag existiert, bisheriges Symbol beibehalten
+            enriched["symbol"] = st["symbol"]
+            saved = db.update_stock(int(st["id"]), enriched)
+        updated_stocks.append(saved)
+    return updated_stocks

@@ -77,20 +77,28 @@ def format_daily_digest(
     *,
     external_url: str = EXTERNAL_BASE_URL,
     tz_name: str = "Europe/Berlin",
+    language: str = "en",
 ) -> Dict[str, Any]:
     """
     Erzeugt eine kompakte, handlungsorientierte Pushover-Nachricht (DailyReportV1).
+    - Unterstuetzt Englisch ('en', Standard) und Deutsch ('de').
     - Sofort sichtbar im Titel & oben im Text, wenn bei Positionen KAUF oder VERKAUF ansteht.
-    - 'Halten' bekommt KEINE eigene Headline.
+    - 'Halten'/'Hold' bekommt KEINE eigene Headline.
     - Klickbarer Deep-Link direkt auf den konkreten Analyselauf (/?run=<id>).
     - Zeitangaben im 24h-Format HH:MM DD-MM-YYYY bzw. DD-MM-YYYY.
     - Enthaelt NIEMALS persoenliche Depotbetraege, Stueckzahlen, Gewichte oder Buy-ins!
     """
+    is_de = (language or "en").strip().lower() == "de"
     rep = run.get("report") or {}
     run_id: Optional[int] = run.get("id")
     run_date_raw = run.get("run_date_local") or str(run.get("created_at", ""))[:10]
     run_date_dmy = format_date_dmy(run_date_raw)
     run_ts_24h = format_datetime_24h(str(run.get("created_at", "")), tz_name=tz_name) or run_date_dmy
+    dir_map = (
+        {"positiv": "positiv", "negativ": "negativ", "neutral": "neutral", "unklar": "unklar"}
+        if is_de
+        else {"positiv": "positive", "negativ": "negative", "neutral": "neutral", "unklar": "unclear"}
+    )
     risks = rep.get("risk_warnings") or []
     opp = rep.get("daily_opportunity_priority")
     ideas = rep.get("new_ideas") or []
@@ -169,19 +177,24 @@ def format_daily_digest(
 
     actionable = bool(sell_items or buy_items)
 
-    # Sperrbildschirm-Titel: Sofort erkennbar bei KAUF/VERKAUF – KEINE Headline fuer 'Halten'!
+    # Sperrbildschirm-Titel: Sofort erkennbar bei KAUF/VERKAUF – KEINE Headline fuer 'Halten'/'Hold'!
     title_parts: List[str] = []
     if sell_items:
         syms = ", ".join(x["symbol"] for x in sell_items[:3])
-        title_parts.append(f"VERKAUF {syms}")
+        title_parts.append(f"{'VERKAUF' if is_de else 'SELL'} {syms}")
     if buy_items:
         syms = ", ".join(x["symbol"] for x in buy_items[:3])
-        title_parts.append(f"KAUF {syms}")
+        title_parts.append(f"{'KAUF' if is_de else 'BUY'} {syms}")
 
     if title_parts:
-        title = "HANDELN: " + " | ".join(title_parts)
+        prefix = "HANDELN: " if is_de else "ACT NOW: "
+        title = prefix + " | ".join(title_parts)
     else:
-        title = f"Stonkarr {run_date_dmy}: Kein Handlungsbedarf"
+        title = (
+            f"Stonkarr {run_date_dmy}: Kein Handlungsbedarf"
+            if is_de
+            else f"Stonkarr {run_date_dmy}: No action needed"
+        )
 
     if run.get("mode") == "demo":
         title = f"[DEMO] {title}"
@@ -190,45 +203,59 @@ def format_daily_digest(
     lines: List[str] = []
 
     if sell_items:
-        lines.append("VERKAUF PRUEFEN:")
+        lines.append("VERKAUF PRUEFEN:" if is_de else "CHECK SELL:")
         for item in sell_items:
-            lines.append(f"• {item['symbol']} ({item['score']}/10, 5T {item['h5']}): {item['reason']}")
+            h5_lbl = dir_map.get(item["h5"], item["h5"])
+            lines.append(f"• {item['symbol']} ({item['score']}/10, {'5T' if is_de else '5D'} {h5_lbl}): {item['reason']}")
 
     if buy_items:
         if lines:
             lines.append("")
-        lines.append("KAUF / AUFSTOCKUNG PRUEFEN:")
+        lines.append("KAUF / AUFSTOCKUNG PRUEFEN:" if is_de else "CHECK BUY / ADD:")
         for item in buy_items:
-            lines.append(f"• {item['symbol']} ({item['score']}/10, 5T {item['h5']}): {item['reason']}")
+            h5_lbl = dir_map.get(item["h5"], item["h5"])
+            lines.append(f"• {item['symbol']} ({item['score']}/10, {'5T' if is_de else '5D'} {h5_lbl}): {item['reason']}")
 
     if not actionable:
-        run_label = f"Lauf #{run_id} ({run_ts_24h})" if run_id is not None else f"Test ({run_date_dmy})"
-        lines.append(f"{run_label}: Kein sofortiger Handlungsbedarf bei deinen Positionen.")
+        if is_de:
+            run_label = f"Lauf #{run_id} ({run_ts_24h})" if run_id is not None else f"Test ({run_date_dmy})"
+            lines.append(f"{run_label}: Kein sofortiger Handlungsbedarf bei deinen Positionen.")
+        else:
+            run_label = f"Run #{run_id} ({run_ts_24h})" if run_id is not None else f"Test ({run_date_dmy})"
+            lines.append(f"{run_label}: No immediate action needed on your positions.")
 
-    # Passive Positionen (Halten/Beobachten/Abwarten) kompakt ohne eigene 'Halten'-Headline
+    # Passive Positionen (Halten/Beobachten/Abwarten) kompakt ohne eigene 'Halten'/'Hold'-Headline
     if passive_items:
         compact = []
         for s in passive_items[:12]:
-            h5 = (s.get("horizon_5d") or {}).get("direction", "?")
-            h20 = (s.get("horizon_20d") or {}).get("direction", "?")
-            compact.append(f"{s['symbol']} (5T {h5}/20T {h20})")
+            h5_raw = str((s.get("horizon_5d") or {}).get("direction", "?"))
+            h20_raw = str((s.get("horizon_20d") or {}).get("direction", "?"))
+            h5 = dir_map.get(h5_raw, h5_raw)
+            h20 = dir_map.get(h20_raw, h20_raw)
+            if is_de:
+                compact.append(f"{s['symbol']} (5T {h5}/20T {h20})")
+            else:
+                compact.append(f"{s['symbol']} (5D {h5}/20D {h20})")
         if lines:
             lines.append("")
-        lines.append("Ohne Aktion: " + ", ".join(compact))
+        lines.append(("Ohne Aktion: " if is_de else "No action: ") + ", ".join(compact))
 
     if ideas:
         idea_labels = []
         for idea in ideas[:2]:
             hint = f" ({idea['ticker_hint']})" if idea.get("ticker_hint") else ""
             idea_labels.append(f"{idea['company_name']}{hint}")
-        lines.append("Neue Ideen: " + ", ".join(idea_labels))
+        lines.append(("Neue Ideen: " if is_de else "New ideas: ") + ", ".join(idea_labels))
 
     text = "\n".join(lines).strip()
     if len(text) > 1020:
         text = text[:1017].rstrip() + "…"
 
     run_url = _build_run_url(external_url, run_id)
-    url_title = f"Bericht #{run_id} in Stonkarr oeffnen" if run_id is not None else "Stonkarr oeffnen"
+    if is_de:
+        url_title = f"Bericht #{run_id} in Stonkarr oeffnen" if run_id is not None else "Stonkarr oeffnen"
+    else:
+        url_title = f"Open report #{run_id} in Stonkarr" if run_id is not None else "Open Stonkarr"
 
     return {
         "schema": "DailyReportV1",
@@ -323,7 +350,8 @@ def dispatch_report_notifications(
 
     base_url = _resolve_base_url(settings, explicit_url=base_url_override)
     tz_name = str(settings.get("schedule_timezone", "Europe/Berlin"))
-    digest = format_daily_digest(run, external_url=base_url, tz_name=tz_name)
+    language = str(settings.get("ui_language", "en"))
+    digest = format_daily_digest(run, external_url=base_url, tz_name=tz_name, language=language)
 
     if not force_test and settings.get("notify_mode") == "actionable_only" and not digest["actionable"]:
         return []

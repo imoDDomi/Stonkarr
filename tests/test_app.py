@@ -494,17 +494,26 @@ class TestPersistenceAuthSchedulerNotifications(unittest.TestCase):
                 "new_ideas": [],
             },
         }
-        digest = format_daily_digest(action_run, external_url="http://192.168.178.50:8088")
-        self.assertTrue(digest["actionable"])
-        self.assertEqual(digest["title"], "HANDELN: VERKAUF RHM | KAUF NVDA")
-        self.assertIn("VERKAUF PRUEFEN:", digest["text"])
-        self.assertIn("KAUF / AUFSTOCKUNG PRUEFEN:", digest["text"])
-        self.assertNotIn("HALTEN:", digest["text"].upper())
-        self.assertEqual(digest["url"], "http://192.168.178.50:8088/?run=42")
-        self.assertEqual(digest["url_title"], "Bericht #42 in Stonkarr oeffnen")
-        self.assertLessEqual(len(digest["text"]), 1024)
+        # Default English: Immediate Buy/Sell headline + deep link
+        digest_en = format_daily_digest(action_run, external_url="http://192.168.178.50:8088")
+        self.assertTrue(digest_en["actionable"])
+        self.assertEqual(digest_en["title"], "ACT NOW: SELL RHM | BUY NVDA")
+        self.assertIn("CHECK SELL:", digest_en["text"])
+        self.assertIn("CHECK BUY / ADD:", digest_en["text"])
+        self.assertNotIn("HOLD:", digest_en["text"].upper())
+        self.assertEqual(digest_en["url"], "http://192.168.178.50:8088/?run=42")
+        self.assertEqual(digest_en["url_title"], "Open report #42 in Stonkarr")
+        self.assertLessEqual(len(digest_en["text"]), 1024)
 
-        # Fall 2: Nur Halten -> KEINE Halten-Headline!
+        # German language switch
+        digest_de = format_daily_digest(action_run, external_url="http://192.168.178.50:8088", language="de")
+        self.assertEqual(digest_de["title"], "HANDELN: VERKAUF RHM | KAUF NVDA")
+        self.assertIn("VERKAUF PRUEFEN:", digest_de["text"])
+        self.assertIn("KAUF / AUFSTOCKUNG PRUEFEN:", digest_de["text"])
+        self.assertNotIn("HALTEN:", digest_de["text"].upper())
+        self.assertEqual(digest_de["url_title"], "Bericht #42 in Stonkarr oeffnen")
+
+        # Case 2: Hold-only -> NO Hold / Halten headline!
         hold_run = {
             "id": 43,
             "run_date_local": "2026-12-05",
@@ -528,10 +537,14 @@ class TestPersistenceAuthSchedulerNotifications(unittest.TestCase):
         }
         hold_digest = format_daily_digest(hold_run, external_url="http://192.168.178.50:8088")
         self.assertFalse(hold_digest["actionable"])
-        self.assertNotIn("halten", hold_digest["title"].lower())
+        self.assertNotIn("hold", hold_digest["title"].lower())
         self.assertIn("05-12-2026", hold_digest["title"])  # 24h / DD-MM-YYYY Format!
-        self.assertNotIn("HALTEN:", hold_digest["text"].upper())
+        self.assertNotIn("HOLD:", hold_digest["text"].upper())
         self.assertEqual(hold_digest["url"], "http://192.168.178.50:8088/?run=43")
+
+        hold_digest_de = format_daily_digest(hold_run, external_url="http://192.168.178.50:8088", language="de")
+        self.assertNotIn("halten", hold_digest_de["title"].lower())
+        self.assertIn("Kein Handlungsbedarf", hold_digest_de["title"])
 
     def test_pushover_wire_format_priority_and_idempotency(self) -> None:
         captured_requests = []
@@ -632,6 +645,7 @@ class TestPersistenceAuthSchedulerNotifications(unittest.TestCase):
                 '"2026-11-09T16:35:53Z,""2026-11-09"",""DEFAULT"",""TRADING"",""SELL"",""STOCK"",""SAP"",""DE0007164600"",""-10.0"",""210.0"",""2100.00"",""-1.00"",""-100.00"",""EUR"","""","""","""",""Sell trade DE0007164600 SAP SE, quantity: 10"",""tx3"","""","""","""","""""',
                 '"2026-11-09T16:36:59Z,""2026-11-09"",""DEFAULT"",""TRADING"",""BUY"",""STOCK"",""NVIDIA"",""US67066G1040"",""12.0"",""150.0"",""-1800.00"",""-1.00"","""",""EUR"","""","""","""",""Buy trade US67066G1040 NVIDIA CORP., quantity: 12"",""tx4"","""","""","""","""""',
                 '"2026-11-12T14:53:14Z,""2026-11-12"",""DEFAULT"",""TRADING"",""BUY"",""STOCK"",""Rheinmetall"",""DE0007030009"",""5.0"",""750.0"",""-3750.00"",""-1.00"","""",""EUR"","""","""","""",""Buy trade DE0007030009 RHEINMETALL AG, quantity: 5"",""tx5"","""","""","""","""""',
+                '"2026-11-15T10:15:00Z,""2026-11-15"",""DEFAULT"",""TRADING"",""BUY"",""STOCK"",""AMD"",""US0079031078"",""8.0"",""140.0"",""-1120.00"",""-1.00"","""",""EUR"","""","""","""",""Buy trade US0079031078 AMD, quantity: 8"",""tx5b"","""","""","""","""""',
                 '"2026-12-05T03:47:24Z,""2026-12-04"",""DEFAULT"",""CASH"",""DIVIDEND"",""STOCK"",""Sony"",""JP3435000009"",""50.0"","""",""9.50"","""",""-1.20"",""EUR"",""1600"",""JPY"",""0.006"",""Cash Dividend for ISIN JP3435000009"",""tx6"","""","""","""","""""',
             ]
         )
@@ -639,7 +653,7 @@ class TestPersistenceAuthSchedulerNotifications(unittest.TestCase):
         parsed = parse_trade_republic_csv(sample_tr_csv, include_funds=False)
         active_isins = {i["isin"] for i in parsed["active_holdings"]}
         sold_isins = {i["isin"] for i in parsed["sold_holdings"]}
-        self.assertEqual(active_isins, {"US67066G1040", "DE0007030009", "JP3435000009"})
+        self.assertEqual(active_isins, {"US67066G1040", "DE0007030009", "US0079031078", "JP3435000009"})
         self.assertEqual(sold_isins, {"DE0007164600"})
         self.assertEqual(parsed["ignored_funds_count"], 1)
         # Strikt datensparsam: keine Namen, IBANs, Euro-Betraege oder Stueckzahlen im Output!
@@ -655,14 +669,16 @@ class TestPersistenceAuthSchedulerNotifications(unittest.TestCase):
             imp_dir.mkdir()
             db = AppDatabase(db_path=root / "app.sqlite", backups_dir=root / "backups", legacy_spike_db=None)
             secrets = SecretsStore(path=root / "secrets.json")
-            # SAP vorher als aktiv anlegen -> muss durch SELL deaktiviert werden!
+            # SAP vorher als aktiv anlegen (muss durch SELL deaktiviert werden) + halb-leere Aktie (muss auto-ergaenzt werden!)
             db.upsert_stock({"symbol": "SAP", "name": "SAP SE", "isin": "DE0007164600", "enabled": True})
+            db.upsert_stock({"symbol": "MIGA", "name": "Strategy", "alpaca_symbol": "", "sec_cik": "", "enabled": True})
 
             csv_file = imp_dir / "tr_export.csv"
             csv_file.write_text(sample_tr_csv, encoding="utf-8")
             results = scan_import_directory(db, secrets, imp_dir, allow_network=False, min_file_age_seconds=0.0)
             self.assertEqual(len(results), 1)
             self.assertTrue(results[0]["ok"])
+            self.assertGreater(results[0]["enriched_count"], 0)
             # Sicherheitsgarantie: CSV-Datei MUSS sofort geloescht worden sein!
             self.assertFalse(csv_file.exists())
 
@@ -672,6 +688,11 @@ class TestPersistenceAuthSchedulerNotifications(unittest.TestCase):
             self.assertTrue(by_sym["RHM"]["enabled"])
             self.assertTrue(by_sym["SONY"]["enabled"])
             self.assertEqual(by_sym["SONY"]["isin"], "JP3435000009")
+            self.assertEqual(by_sym["SONY"]["sec_cik"], "0000313838")
+            self.assertIn("AMD", by_sym)
+            self.assertEqual(by_sym["AMD"]["alpaca_symbol"], "AMD")
+            self.assertEqual(by_sym["AMD"]["sec_cik"], "0000002488")
+            self.assertEqual(by_sym["MIGA"]["alpaca_symbol"], "MSTR")  # Automatisch ergaenzt!
             self.assertFalse(by_sym["SAP"]["enabled"])  # Verkauft -> deaktiviert!
 
             # Auch kaputte CSV im Watch-Ordner wird sofort geloescht
@@ -706,11 +727,11 @@ class TestHTTPServerEndToEnd(unittest.TestCase):
             base = f"http://127.0.0.1:{port}"
 
             try:
-                # 1. Health-Endpunkte ohne Login
-                with urllib.request.urlopen(f"{base}/health/live", timeout=3) as r:
-                    self.assertEqual(r.status, 200)
-                with urllib.request.urlopen(f"{base}/health/ready", timeout=3) as r:
-                    self.assertEqual(r.status, 200)
+                # 1. Health- & Icon-Endpunkte ohne Login
+                for pub_path in ("/health/live", "/health/ready", "/icon.svg", "/icon.png", "/apple-touch-icon.png", "/favicon.ico", "/manifest.webmanifest"):
+                    with urllib.request.urlopen(f"{base}{pub_path}", timeout=3) as r:
+                        self.assertEqual(r.status, 200, msg=f"Failed {pub_path}")
+                        self.assertGreater(len(r.read()), 10)
 
                 # 2. Geschuetzte Route liefert 401 vor Login
                 with self.assertRaises(urllib.error.HTTPError) as err_ctx:
@@ -811,6 +832,7 @@ class TestHTTPServerEndToEnd(unittest.TestCase):
                     f"{base}/api/v1/settings",
                     data=json.dumps(
                         {
+                            "ui_language": "de",
                             "notifications_enabled": True,
                             "external_base_url": "http://192.168.178.50:8088",
                         }
@@ -820,6 +842,10 @@ class TestHTTPServerEndToEnd(unittest.TestCase):
                 )
                 with urllib.request.urlopen(req_set, timeout=5) as r:
                     self.assertEqual(r.status, 200)
+                    self.assertEqual(json.loads(r.read().decode("utf-8"))["settings"]["ui_language"], "de")
+
+                with urllib.request.urlopen(f"{base}/api/v1/auth/status", timeout=3) as r:
+                    self.assertEqual(json.loads(r.read().decode("utf-8"))["ui_language"], "de")
 
                 pushed = []
 

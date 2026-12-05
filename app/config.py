@@ -101,6 +101,8 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "pushover_high_priority_on_action": True,
     "external_base_url": "",
     "detected_base_url": "",
+    # Sprache (Standard: Englisch, umschaltbar auf Deutsch in der Web-UI)
+    "ui_language": "en",
     # Automatischer Trade-Republic-CSV-Import (/import)
     "tr_import_enabled": True,
     "tr_import_include_funds": False,

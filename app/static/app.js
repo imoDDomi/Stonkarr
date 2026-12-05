@@ -1,12 +1,640 @@
-/* Frontend fuer Stonkarr (100 % lokal, CSRF-geschuetzt, keine externen CDNs) */
+/* Frontend for Stonkarr (100% local, EN/DE i18n, Dark/Light mode, CSRF-protected, 0 external CDNs) */
+
+const I18N = {
+  en: {
+    "brand.eyebrow": "Self-Hosted Equity Briefing",
+    "auth.username": "Username",
+    "auth.password": "Password",
+    "auth.password_ph": "At least 8 characters",
+    "auth.setup_key": "One-time setup key (from",
+    "auth.setup_key_ph": "Key from local file",
+    "auth.remember": "Stay signed in (90 days, survives container restarts)",
+    "auth.setup_title": "First-Run Setup – Create Admin",
+    "auth.setup_sub": "Enter one-time setup key from {file} and choose an admin password.",
+    "auth.setup_btn": "Create admin & sign in",
+    "auth.login_title": "Stonkarr – Sign In",
+    "auth.login_sub": "Private access for your self-hosted Unraid instance.",
+    "auth.login_btn": "Sign in",
+    "auth.logout": "Sign out",
+    "auth.required": "Please sign in.",
+    "auth.failed": "Sign-in failed.",
+    "tab.today": "Today",
+    "tab.journal": "Forecast Journal",
+    "tab.stocks": "Portfolio & Stocks",
+    "tab.settings": "Settings & Push",
+    "tab.ops": "System & Backups",
+    "hdr.next_run": "Next trading-day briefing: {dt} ({tz})",
+    "hdr.paused": "Automatic schedule paused (demo mode or disabled)",
+    "hdr.stocks": "Stocks",
+    "today.eyebrow": "Daily Analysis",
+    "today.title": "Daily Briefing",
+    "today.subtitle": "Reopening this page never triggers new AI API calls.",
+    "today.btn_demo": "Demo Run",
+    "today.btn_live": "Start Live Run",
+    "today.archive": "Archive",
+    "today.history": "Report History",
+    "today.no_runs": "No reports stored yet.",
+    "today.empty_title": "No daily briefing yet",
+    "today.empty_desc": "Start a Live Run above (after adding your Gemini API key in Settings & Push) or test immediately with a Demo Run.",
+    "today.positions_title": "Positions & Watchlist (5 & 20 Trading Days)",
+    "today.ideas_title": "New Ideas Outside Your List (max. 3)",
+    "today.feedback_title": "Personal Note / Review for this Report",
+    "today.transparency": "Transparency:",
+    "today.transparency_sub": "Raw evidence packet, source status & prompt preview",
+    "today.passed_evidence": "Passed Evidence",
+    "today.prompt_preview": "Prompt Preview (truncated, 0 private portfolio values)",
+    "fb.verdict": "Verdict",
+    "fb.helpful": "Helpful",
+    "fb.partial": "Partially helpful",
+    "fb.unusable": "Not useful",
+    "fb.rating": "Rating (1–5)",
+    "fb.sources": "Sources relevant",
+    "fb.horizons": "5D & 20D clearly separated",
+    "fb.magnitude": "Magnitude realistic",
+    "fb.nohallu": "No hallucinations",
+    "fb.notes": "Notes",
+    "fb.save": "Save review",
+    "fb.saved": "Saved: {dt}",
+    "rep.report": "Report",
+    "rep.model": "Model",
+    "rep.evidence": "Evidence",
+    "rep.stocks_unit": "stocks",
+    "rep.evidence_unit": "items",
+    "rep.risk_title": "Risk / Sell Warnings",
+    "rep.no_risk": "No evidenced thesis breaks detected.",
+    "rep.opp_title": "Daily Priority (max. 1)",
+    "rep.no_opp": "No sufficiently evidenced action today. Abstaining is a valid outcome.",
+    "rep.val_title": "Validation Notices",
+    "rep.holding": "Portfolio",
+    "rep.watchlist": "Watchlist",
+    "rep.score_label": "Evidence",
+    "rep.price_missing": "Price data missing",
+    "rep.no_facts": "No new specific facts.",
+    "rep.magnitude": "Magnitude vs. size",
+    "rep.h5_title": "5 Trading Days",
+    "rep.h20_title": "20 Trading Days",
+    "rep.catalyst": "Catalyst",
+    "rep.driver": "Driver",
+    "rep.priced_in": "Priced in?",
+    "rep.context": "Context",
+    "rep.counter": "Strongest counterargument",
+    "rep.invalidation": "Thesis invalid if",
+    "rep.scenarios": "Scenarios",
+    "rep.rule_note": "Rule notice",
+    "rep.no_cited": "No evidence IDs cited.",
+    "rep.no_stocks": "No stock evaluations included.",
+    "rep.no_ideas": "No qualified new ideas outside your list today.",
+    "rep.risk": "Risk",
+    "rep.dups": "Duplicates collapsed",
+    "rep.failed_sources": "Failed sources",
+    "rep.failed_label": "Failed",
+    "rep.th_ref": "Symbol",
+    "rep.th_src": "Source",
+    "rep.th_title": "Title",
+    "journal.eyebrow": "Track Record",
+    "journal.title": "Immutable Forecast Journal",
+    "journal.subtitle": "Every briefing archives 5D and 20D directional calls upfront. Real price performance is evaluated automatically after 5 and 20 trading days.",
+    "journal.btn_eval": "Evaluate due forecasts now",
+    "journal.table_title": "Archived Forecasts",
+    "journal.h5_title": "5-Trading-Day Track Record (Live)",
+    "journal.h20_title": "20-Trading-Day Track Record (Live)",
+    "journal.archived": "Archived",
+    "journal.evaluated": "Evaluated",
+    "journal.hit_rate": "Directional hit rate",
+    "journal.avg_ret": "Avg. return",
+    "journal.pending": "pending",
+    "journal.empty": "No forecasts archived yet.",
+    "journal.hit": "Hit",
+    "journal.miss": "Miss",
+    "journal.on_date": "on",
+    "journal.th_date": "Time (24h)",
+    "journal.th_stock": "Stock",
+    "journal.th_horizon": "Horizon",
+    "journal.th_dir": "Direction",
+    "journal.th_score": "Score",
+    "journal.th_ref": "Ref. Price",
+    "journal.th_out": "Outcome",
+    "import.eyebrow": "Automatic CSV Import",
+    "import.title": "Trade Republic Watch Folder",
+    "import.desc1": "Drop your official Trade Republic transaction CSV into",
+    "import.desc2": "Stonkarr imports held stocks, disables sold positions, auto-enriches all metadata, discards all Euro/share amounts and immediately deletes the CSV file.",
+    "import.btn_scan": "Scan folder now",
+    "import.btn_upload": "Upload CSV directly",
+    "import.active": "Watcher active (10 s)",
+    "import.paused": "Watcher paused",
+    "import.last": "Last import",
+    "import.none": "No CSV import performed yet.",
+    "stocks.eyebrow": "Positions",
+    "stocks.title": "Your Stocks (Symbol & Name are enough – rest auto-resolved)",
+    "stocks.subtitle": "No share counts or monetary amounts required. Exchange tickers, SEC CIK and news queries are resolved automatically.",
+    "stocks.btn_enrich": "Auto-enrich all",
+    "stocks.budget_eyebrow": "API Quota",
+    "stocks.budget_title": "Free-Tier Quota Forecast",
+    "stocks.budget_active": "active stocks",
+    "stocks.budget_via_alpaca": "free via Alpaca",
+    "stocks.budget_via_eodhd": "via EODHD",
+    "stocks.budget_fx": "EUR/USD via Frankfurter/ECB saves 2 units/day.",
+    "stocks.budget_need": "Estimated EODHD usage incl. 3 new ideas",
+    "stocks.budget_units": "units/day",
+    "stocks.add_title": "+ Add stock (only Symbol & Name needed)",
+    "stocks.edit_title": "Edit: {sym} – {name}",
+    "stocks.btn_save_new": "Save stock (auto-resolve rest)",
+    "stocks.btn_save_edit": "Save changes",
+    "stocks.f_symbol": "Symbol *",
+    "stocks.f_name": "Company name *",
+    "stocks.f_holding": "Current portfolio holding (otherwise watchlist candidate)",
+    "stocks.advanced": "Advanced fields (optional – auto-resolved)",
+    "stocks.f_market": "Market",
+    "stocks.f_market_auto": "Auto-detect",
+    "stocks.f_alpaca": "Alpaca symbol (US / US-ADR)",
+    "stocks.f_eodhd": "EODHD symbol",
+    "stocks.f_query": "News search query",
+    "stocks.f_sector": "Sector / Theme",
+    "stocks.f_ir": "IR RSS feed URL",
+    "stocks.f_earnings": "Next earnings date",
+    "stocks.f_mcap": "Market cap",
+    "stocks.f_rev": "Annual revenue",
+    "stocks.f_summary": "Core business",
+    "stocks.th_active": "Active",
+    "stocks.th_stock": "Stock",
+    "stocks.th_mapping": "Market & News Mapping",
+    "stocks.th_action": "Action",
+    "stocks.btn_edit": "Edit",
+    "stocks.btn_delete": "Delete",
+    "sources.title": "General RSS & Industry Sources",
+    "sources.name_ph": "Source name (e.g. Reuters)",
+    "sources.btn_add": "+ RSS Source",
+    "sources.th_source": "Source",
+    "secrets.eyebrow": "Secrets (0600)",
+    "secrets.title": "API Keys & Pushover",
+    "secrets.subtitle": "Leave blank to keep stored values. Never exposed in plaintext to browser or Git.",
+    "secrets.btn_save": "Save keys",
+    "secrets.saved": "saved",
+    "secrets.not_set": "not configured",
+    "settings.eyebrow": "Configuration (24h Time)",
+    "settings.title": "Schedule, AI Model, Pushover & Import",
+    "settings.sched_enabled": "Enable automatic daily trading-day briefing",
+    "settings.preset": "Trading window",
+    "settings.preset_eu": "Europe (Xetra, 17:15)",
+    "settings.preset_us": "USA (NYSE, 15:45 NY)",
+    "settings.preset_custom": "Custom time",
+    "settings.tz": "Timezone",
+    "settings.time": "Time (24h HH:MM)",
+    "settings.model": "Primary Gemini model",
+    "settings.fallback": "Fallback model (on HTTP 503)",
+    "settings.gemini_cap": "Gemini cap/day",
+    "settings.eodhd_cap": "EODHD cap/day",
+    "settings.push_enabled": "Send Pushover alert after automatic daily run",
+    "settings.notify_mode": "Delivery mode",
+    "settings.mode_all": "After every run (Buy/Sell highlighted, no Hold headline)",
+    "settings.mode_action": "Only when immediate action is needed (Buy or Sell)",
+    "settings.po_device": "Pushover device (optional)",
+    "settings.po_device_ph": "empty = all devices",
+    "settings.po_prio": "Default priority",
+    "settings.prio_low": "Quiet (-1)",
+    "settings.prio_normal": "Normal (0)",
+    "settings.prio_high": "High (1)",
+    "settings.po_high_action": "Automatically use high priority (1) on Buy/Sell alerts",
+    "settings.base_url": "Web UI URL for clickable run link",
+    "settings.tr_enabled": "Automatically watch Trade Republic folder",
+    "settings.tr_disable_sold": "Disable completely sold positions",
+    "settings.tr_include_funds": "Also import ETFs / Funds (FUND)",
+    "settings.btn_save": "Save settings",
+    "settings.btn_test_push": "Send Pushover test",
+    "outbox.title": "Delivery Log (Outbox)",
+    "outbox.th_time": "Time (24h)",
+    "outbox.th_channel": "Channel",
+    "outbox.th_status": "Status",
+    "outbox.th_msg": "Message / Error",
+    "outbox.empty": "No notifications sent yet.",
+    "ops.sys_eyebrow": "System",
+    "ops.container_title": "Container & Version",
+    "ops.env": "Environment",
+    "ops.auth_active": "Auth enabled",
+    "ops.yes": "Yes",
+    "ops.no_local": "No (Local)",
+    "ops.auto_eyebrow": "Automation",
+    "ops.sched_title": "Scheduler & Auto-Backup",
+    "ops.bg_sched": "Background scheduler",
+    "ops.running": "Running",
+    "ops.stopped": "Stopped",
+    "ops.next_run": "Next run",
+    "ops.last_backup": "Last auto-backup",
+    "ops.next_tick": "on next tick",
+    "ops.health_eyebrow": "Health Check",
+    "ops.health_title": "Check Provider Health",
+    "ops.health_desc": "Checks live connectivity to FX, Google News RSS, SEC EDGAR, RSS/IR, Alpaca, EODHD and Gemini.",
+    "ops.btn_check": "Check all providers",
+    "ops.no_checks": "No provider checks run yet.",
+    "ops.th_provider": "Provider",
+    "ops.th_latency": "Latency",
+    "ops.th_summary": "Summary",
+    "ops.backups_eyebrow": "Persistence",
+    "ops.backups_title": "Automatic SQLite Online Backups",
+    "ops.backups_desc": "A WAL-safe backup is automatically created before every schema migration and once daily (rotation: 14 files).",
+    "ops.btn_backup": "Create backup now",
+    "ops.no_backups": "No backups available yet.",
+    "ops.th_file": "File",
+    "ops.th_size": "Size",
+    "ops.th_created": "Created (24h)",
+    "common.cancel": "Cancel",
+    "badge.ok": "OK",
+    "badge.sent": "Sent",
+    "badge.warn": "Warning",
+    "badge.error": "Error",
+    "badge.skipped": "Open",
+    "badge.positiv": "Positive",
+    "badge.negativ": "Negative",
+    "badge.neutral": "Neutral",
+    "badge.unklar": "Unclear",
+    "act.sell": "Check Sell",
+    "act.add": "Check Add",
+    "act.buy": "Check Buy",
+    "act.hold": "Hold",
+    "act.watch": "Watch",
+    "act.wait": "Wait",
+    "act.unratable": "Not ratable",
+    "toast.demo_start": "Starting Demo Run…",
+    "toast.live_start": "Collecting live sources & running AI analysis…",
+    "toast.run_done": "Daily briefing completed.",
+    "toast.fb_saved": "Review saved.",
+    "toast.eval_done": "{n} due forecast(s) evaluated.",
+    "toast.enriched": "{n} stocks auto-enriched.",
+    "toast.stock_updated": "Stock updated.",
+    "toast.stock_added": "Stock saved & auto-enriched.",
+    "toast.stock_deleted": "Stock removed.",
+    "toast.source_added": "RSS source saved.",
+    "toast.secrets_saved": "Keys securely saved to /secrets/secrets.json.",
+    "toast.settings_saved": "Settings saved.",
+    "toast.time_invalid": "Please enter time in 24h HH:MM format (e.g. 17:15 or 07:30).",
+    "toast.push_sent": "Pushover alert sent",
+    "toast.no_csv_found": "No CSV file found in watch folder.",
+    "toast.csv_ok": "CSV imported successfully.",
+    "toast.checking_providers": "Checking all providers…",
+    "toast.providers_done": "Provider check completed.",
+    "toast.backup_done": "Backup created: {file}",
+    "toast.run_not_found": "Run #{id} not found – showing latest report.",
+    "toast.lang_saved": "Language switched to English.",
+  },
+  de: {
+    "brand.eyebrow": "Self-Hosted Aktienbriefing",
+    "auth.username": "Benutzername",
+    "auth.password": "Passwort",
+    "auth.password_ph": "Mindestens 8 Zeichen",
+    "auth.setup_key": "Einmal-Einrichtungsschluessel (aus",
+    "auth.setup_key_ph": "Schluessel aus lokaler Datei",
+    "auth.remember": "Angemeldet bleiben (90 Tage, auch nach Container-Neustart)",
+    "auth.setup_title": "Ersteinrichtung – Admin anlegen",
+    "auth.setup_sub": "Einmal-Schluessel aus {file} eingeben und Admin-Passwort waehlen.",
+    "auth.setup_btn": "Admin anlegen & anmelden",
+    "auth.login_title": "Stonkarr – Anmeldung",
+    "auth.login_sub": "Privater Zugang fuer deine Unraid-Instanz.",
+    "auth.login_btn": "Anmelden",
+    "auth.logout": "Abmelden",
+    "auth.required": "Bitte anmelden.",
+    "auth.failed": "Anmeldung fehlgeschlagen.",
+    "tab.today": "Heute",
+    "tab.journal": "Prognosejournal",
+    "tab.stocks": "Depot & Aktien",
+    "tab.settings": "Einstellungen & Push",
+    "tab.ops": "Betrieb & Backups",
+    "hdr.next_run": "Naechster Boersentags-Lauf: {dt} ({tz})",
+    "hdr.paused": "Automatischer Zeitplan pausiert (Demo-Modus oder deaktiviert)",
+    "hdr.stocks": "Aktien",
+    "today.eyebrow": "Tagesanalyse",
+    "today.title": "Tagesbericht",
+    "today.subtitle": "Wiederholtes Oeffnen dieser Seite verbraucht keine neuen KI-Aufrufe.",
+    "today.btn_demo": "Demo-Lauf",
+    "today.btn_live": "Live-Lauf jetzt starten",
+    "today.archive": "Archiv",
+    "today.history": "Berichtshistorie",
+    "today.no_runs": "Noch keine Berichte gespeichert.",
+    "today.empty_title": "Noch kein Tagesbericht vorhanden",
+    "today.empty_desc": "Starte oben einen Live-Lauf (nachdem dein Gemini-Key unter Einstellungen & Push hinterlegt ist) oder teste sofort den Demo-Lauf.",
+    "today.positions_title": "Positionen & Watchlist (5 & 20 Handelstage)",
+    "today.ideas_title": "Neue Ideen ausserhalb deiner Liste (max. 3)",
+    "today.feedback_title": "Eigene Notiz / Bewertung zu diesem Bericht",
+    "today.transparency": "Transparenz:",
+    "today.transparency_sub": "Roh-Belegpaket, Quellenstatus & Prompt-Vorschau",
+    "today.passed_evidence": "Uebergebene Belege",
+    "today.prompt_preview": "Prompt-Vorschau (gekuerzt, 0 private Depotdaten)",
+    "fb.verdict": "Urteil",
+    "fb.helpful": "Hilfreich",
+    "fb.partial": "Teilweise",
+    "fb.unusable": "Unbrauchbar",
+    "fb.rating": "Note (1–5)",
+    "fb.sources": "Quellen relevant",
+    "fb.horizons": "5T & 20T sauber getrennt",
+    "fb.magnitude": "Groessenordnung realistisch",
+    "fb.nohallu": "Keine Halluzinationen",
+    "fb.notes": "Notiz",
+    "fb.save": "Bewertung speichern",
+    "fb.saved": "Gespeichert: {dt}",
+    "rep.report": "Bericht",
+    "rep.model": "Modell",
+    "rep.evidence": "Belege",
+    "rep.stocks_unit": "Aktien",
+    "rep.evidence_unit": "Belege",
+    "rep.risk_title": "Risiko- / Verkaufswarnungen",
+    "rep.no_risk": "Keine belegten These-Brueche erkannt.",
+    "rep.opp_title": "Tagesprioritaet (max. 1)",
+    "rep.no_opp": "Heute keine ausreichend belegte Handlung. Enthaltung ist ein gueltiges Ergebnis.",
+    "rep.val_title": "Validierungshinweise",
+    "rep.holding": "Depot",
+    "rep.watchlist": "Watchlist",
+    "rep.score_label": "Belegstaerke",
+    "rep.price_missing": "Kursbasis fehlt",
+    "rep.no_facts": "Keine neuen spezifischen Fakten.",
+    "rep.magnitude": "Groessenordnung",
+    "rep.h5_title": "5 Handelstage",
+    "rep.h20_title": "20 Handelstage",
+    "rep.catalyst": "Katalysator",
+    "rep.driver": "Treiber",
+    "rep.priced_in": "Eingepreist?",
+    "rep.context": "Einordnung",
+    "rep.counter": "Gegenargument",
+    "rep.invalidation": "These hinfaellig wenn",
+    "rep.scenarios": "Szenarien",
+    "rep.rule_note": "Regelhinweis",
+    "rep.no_cited": "Keine Beleg-IDs zitiert.",
+    "rep.no_stocks": "Keine Aktienbewertungen enthalten.",
+    "rep.no_ideas": "Keine qualifizierten neuen Ideen ausserhalb deiner Liste im heutigen Suchraum.",
+    "rep.risk": "Risiko",
+    "rep.dups": "Duplikate entfernt",
+    "rep.failed_sources": "Ausgefallene Quellen",
+    "rep.failed_label": "Ausgefallen",
+    "rep.th_ref": "Bezug",
+    "rep.th_src": "Quelle",
+    "rep.th_title": "Titel",
+    "journal.eyebrow": "Bilanz",
+    "journal.title": "Unveraenderliches Prognosejournal",
+    "journal.subtitle": "Jeder Bericht archiviert 5T- und 20T-Einschaetzungen vorab. Nach 5 bzw. 20 Handelstagen wird die echte Kursentwicklung automatisch nachgetragen.",
+    "journal.btn_eval": "Faellige Prognosen jetzt auswerten",
+    "journal.table_title": "Archivierte Prognosen",
+    "journal.h5_title": "5-Handelstage-Bilanz (Live)",
+    "journal.h20_title": "20-Handelstage-Bilanz (Live)",
+    "journal.archived": "Archiviert",
+    "journal.evaluated": "Ausgewertet",
+    "journal.hit_rate": "Richtungs-Trefferquote",
+    "journal.avg_ret": "Ø Rendite",
+    "journal.pending": "ausstehend",
+    "journal.empty": "Noch keine Prognosen archiviert.",
+    "journal.hit": "Treffer",
+    "journal.miss": "Fehl",
+    "journal.on_date": "am",
+    "journal.th_date": "Zeit (24h)",
+    "journal.th_stock": "Aktie",
+    "journal.th_horizon": "Horizont",
+    "journal.th_dir": "Richtung",
+    "journal.th_score": "Score",
+    "journal.th_ref": "Referenzkurs",
+    "journal.th_out": "Ergebnis",
+    "import.eyebrow": "Automatischer CSV-Import",
+    "import.title": "Trade Republic Watch-Ordner",
+    "import.desc1": "Lege deinen offiziellen Trade-Republic Transaktionsexport in",
+    "import.desc2": "Stonkarr importiert gehaltene Aktien, deaktiviert verkaufte Titel, ergaenzt alle Stammdaten automatisch, verwirft alle Euro-/Stueckwerte und loescht die CSV sofort wieder.",
+    "import.btn_scan": "Ordner jetzt pruefen",
+    "import.btn_upload": "CSV direkt hochladen",
+    "import.active": "Watcher aktiv (10 s)",
+    "import.paused": "Watcher pausiert",
+    "import.last": "Letzter Import",
+    "import.none": "Noch kein CSV-Import durchgefuehrt.",
+    "stocks.eyebrow": "Positionen",
+    "stocks.title": "Deine Aktien (Symbol & Name reichen – Rest wird automatisch ermittelt)",
+    "stocks.subtitle": "Keine Stueckzahlen oder Geldbetraege noetig. Boersen-IDs, SEC-CIK und News-Suche laufen automatisch.",
+    "stocks.btn_enrich": "Alle automatisch ergaenzen",
+    "stocks.budget_eyebrow": "API-Kontingent",
+    "stocks.budget_title": "Gratis-Kontingent-Vorschau",
+    "stocks.budget_active": "aktive Aktien",
+    "stocks.budget_via_alpaca": "gratis via Alpaca",
+    "stocks.budget_via_eodhd": "via EODHD",
+    "stocks.budget_fx": "EUR/USD ueber Frankfurter/EZB spart 2 Einheiten/Tag.",
+    "stocks.budget_need": "EODHD-Bedarf inkl. 3 neue Ideen",
+    "stocks.budget_units": "Einheiten/Tag",
+    "stocks.add_title": "+ Neue Aktie hinzufuegen (nur Symbol & Name noetig)",
+    "stocks.edit_title": "Bearbeite: {sym} – {name}",
+    "stocks.btn_save_new": "Aktie speichern (Rest automatisch)",
+    "stocks.btn_save_edit": "Aenderungen speichern",
+    "stocks.f_symbol": "Symbol *",
+    "stocks.f_name": "Unternehmensname *",
+    "stocks.f_holding": "Bestehende Depot-Position (sonst Watchlist-Kandidat)",
+    "stocks.advanced": "Erweiterte Felder (optional – werden automatisch ermittelt)",
+    "stocks.f_market": "Markt",
+    "stocks.f_market_auto": "Automatisch erkennen",
+    "stocks.f_alpaca": "Alpaca-Symbol (US / US-ADR)",
+    "stocks.f_eodhd": "EODHD-Symbol",
+    "stocks.f_query": "News-Suchbegriff",
+    "stocks.f_sector": "Sektor / Thema",
+    "stocks.f_ir": "IR-RSS-Feed URL",
+    "stocks.f_earnings": "Naechste Quartalszahlen",
+    "stocks.f_mcap": "Marktkapitalisierung",
+    "stocks.f_rev": "Jahresumsatz",
+    "stocks.f_summary": "Kerngeschaeft",
+    "stocks.th_active": "Aktiv",
+    "stocks.th_stock": "Aktie",
+    "stocks.th_mapping": "Kurs- & News-Zuordnung",
+    "stocks.th_action": "Aktion",
+    "stocks.btn_edit": "Bearbeiten",
+    "stocks.btn_delete": "Loeschen",
+    "sources.title": "Allgemeine RSS- & Branchenquellen",
+    "sources.name_ph": "Quellenname (z. B. ESuT)",
+    "sources.btn_add": "+ RSS-Quelle",
+    "sources.th_source": "Quelle",
+    "secrets.eyebrow": "Geheimnisse (0600)",
+    "secrets.title": "API-Schluessel & Pushover",
+    "secrets.subtitle": "Leer lassen behaelt den gespeicherten Wert. Nie im Klartext im Browser oder Git.",
+    "secrets.btn_save": "Schluessel speichern",
+    "secrets.saved": "gespeichert",
+    "secrets.not_set": "nicht hinterlegt",
+    "settings.eyebrow": "Konfiguration (24h-Zeit)",
+    "settings.title": "Zeitplan, KI-Modell, Pushover & Import",
+    "settings.sched_enabled": "Automatischen taeglichen Boersentags-Lauf aktivieren",
+    "settings.preset": "Handelsfenster",
+    "settings.preset_eu": "Europa (Xetra, 17:15)",
+    "settings.preset_us": "USA (NYSE, 15:45 NY)",
+    "settings.preset_custom": "Eigene Zeit",
+    "settings.tz": "Zeitzone",
+    "settings.time": "Uhrzeit (24h HH:MM)",
+    "settings.model": "Gemini Hauptmodell",
+    "settings.fallback": "Fallback-Modell (bei HTTP 503)",
+    "settings.gemini_cap": "Gemini Limit/Tag",
+    "settings.eodhd_cap": "EODHD Limit/Tag",
+    "settings.push_enabled": "Pushover nach automatischem Tageslauf aktivieren",
+    "settings.notify_mode": "Zustellmodus",
+    "settings.mode_all": "Nach jedem Lauf (Kaufen/Verkaufen hervorgehoben, ohne Halten-Headline)",
+    "settings.mode_action": "Nur bei sofortigem Handlungsbedarf (Kaufen oder Verkaufen)",
+    "settings.po_device": "Pushover Geraet (optional)",
+    "settings.po_device_ph": "leer = alle Geraete",
+    "settings.po_prio": "Standard-Prioritaet",
+    "settings.prio_low": "Leise (-1)",
+    "settings.prio_normal": "Normal (0)",
+    "settings.prio_high": "Hoch (1)",
+    "settings.po_high_action": "Bei Kaufen/Verkaufen automatisch hohe Prioritaet (1) verwenden",
+    "settings.base_url": "Web-UI-Adresse fuer klickbaren Link zum Lauf",
+    "settings.tr_enabled": "Trade-Republic Watch-Ordner automatisch ueberwachen",
+    "settings.tr_disable_sold": "Komplett verkaufte Titel deaktivieren",
+    "settings.tr_include_funds": "Auch ETFs / Fonds (FUND) importieren",
+    "settings.btn_save": "Einstellungen speichern",
+    "settings.btn_test_push": "Pushover-Test senden",
+    "outbox.title": "Zustellprotokoll (Outbox)",
+    "outbox.th_time": "Zeit (24h)",
+    "outbox.th_channel": "Kanal",
+    "outbox.th_status": "Status",
+    "outbox.th_msg": "Nachricht / Fehler",
+    "outbox.empty": "Noch keine Benachrichtigungen versendet.",
+    "ops.sys_eyebrow": "System",
+    "ops.container_title": "Container & Version",
+    "ops.env": "Umgebung",
+    "ops.auth_active": "Auth aktiv",
+    "ops.yes": "Ja",
+    "ops.no_local": "Nein (Lokal)",
+    "ops.auto_eyebrow": "Automatik",
+    "ops.sched_title": "Scheduler & Auto-Backup",
+    "ops.bg_sched": "Hintergrund-Scheduler",
+    "ops.running": "Laeuft",
+    "ops.stopped": "Aus",
+    "ops.next_run": "Naechster Lauf",
+    "ops.last_backup": "Letztes Auto-Backup",
+    "ops.next_tick": "beim naechsten Tick",
+    "ops.health_eyebrow": "Health Check",
+    "ops.health_title": "Anbieter-Gesundheit pruefen",
+    "ops.health_desc": "Prueft Live-Verbindung zu FX, Google News RSS, SEC EDGAR, RSS/IR, Alpaca, EODHD und Gemini.",
+    "ops.btn_check": "Alle Anbieter pruefen",
+    "ops.no_checks": "Noch kein Anbieter-Check ausgefuehrt.",
+    "ops.th_provider": "Anbieter",
+    "ops.th_latency": "Latenz",
+    "ops.th_summary": "Zusammenfassung",
+    "ops.backups_eyebrow": "Persistenz",
+    "ops.backups_title": "Automatische SQLite Online-Backups",
+    "ops.backups_desc": "Vor jedem Schema-Update und einmal taeglich wird automatisch ein WAL-sicheres Backup erstellt (Rotation: 14 Dateien).",
+    "ops.btn_backup": "Backup jetzt erstellen",
+    "ops.no_backups": "Noch keine Backups vorhanden.",
+    "ops.th_file": "Datei",
+    "ops.th_size": "Groesse",
+    "ops.th_created": "Erstellt (24h)",
+    "common.cancel": "Abbrechen",
+    "badge.ok": "OK",
+    "badge.sent": "Gesendet",
+    "badge.warn": "Warnung",
+    "badge.error": "Fehler",
+    "badge.skipped": "Offen",
+    "badge.positiv": "Positiv",
+    "badge.negativ": "Negativ",
+    "badge.neutral": "Neutral",
+    "badge.unklar": "Unklar",
+    "act.sell": "Verkauf pruefen",
+    "act.add": "Aufstockung pruefen",
+    "act.buy": "Kauf pruefen",
+    "act.hold": "Halten",
+    "act.watch": "Beobachten",
+    "act.wait": "Abwarten",
+    "act.unratable": "Nicht bewertbar",
+    "toast.demo_start": "Starte Demo-Lauf…",
+    "toast.live_start": "Sammle echte Quellen & starte KI-Analyse…",
+    "toast.run_done": "Tagesbericht fertig.",
+    "toast.fb_saved": "Bewertung gespeichert.",
+    "toast.eval_done": "{n} faellige Prognose(n) ausgewertet.",
+    "toast.enriched": "{n} Aktien automatisch ergaenzt.",
+    "toast.stock_updated": "Aktie aktualisiert.",
+    "toast.stock_added": "Aktie gespeichert & automatisch ergaenzt.",
+    "toast.stock_deleted": "Aktie entfernt.",
+    "toast.source_added": "RSS-Quelle gespeichert.",
+    "toast.secrets_saved": "Schluessel sicher in /secrets/secrets.json gespeichert.",
+    "toast.settings_saved": "Einstellungen gespeichert.",
+    "toast.time_invalid": "Bitte Uhrzeit im 24h-Format HH:MM eingeben (z. B. 17:15 oder 07:30).",
+    "toast.push_sent": "Pushover gesendet",
+    "toast.no_csv_found": "Keine CSV-Datei im Watch-Ordner gefunden.",
+    "toast.csv_ok": "CSV erfolgreich importiert.",
+    "toast.checking_providers": "Pruefe alle Anbieter…",
+    "toast.providers_done": "Anbieter-Check abgeschlossen.",
+    "toast.backup_done": "Backup erstellt: {file}",
+    "toast.run_not_found": "Lauf #{id} nicht gefunden – zeige neuesten Bericht.",
+    "toast.lang_saved": "Sprache auf Deutsch umgestellt und gespeichert.",
+  },
+};
+
+function getInitialLang() {
+  try {
+    const saved = localStorage.getItem("stonkarr_lang");
+    if (saved === "de" || saved === "en") return saved;
+  } catch {}
+  return "en";
+}
 
 const state = {
+  lang: getInitialLang(),
   csrfToken: "",
   auth: null,
   data: null,
   selectedRunId: null,
   currentRun: null,
 };
+
+function t(key, vars = {}) {
+  const dict = I18N[state.lang] || I18N.en;
+  let str = dict[key] !== undefined ? dict[key] : (I18N.en[key] !== undefined ? I18N.en[key] : key);
+  for (const [k, v] of Object.entries(vars)) {
+    str = str.replaceAll(`{${k}}`, String(v));
+  }
+  return str;
+}
+
+function applyStaticI18n() {
+  document.documentElement.lang = state.lang;
+  document.querySelectorAll("[data-i18n]").forEach((el) => {
+    el.textContent = t(el.dataset.i18n);
+  });
+  document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => {
+    el.placeholder = t(el.dataset.i18nPlaceholder);
+  });
+  const langLabel = state.lang === "en" ? "EN → DE" : "DE → EN";
+  ["btn-lang-toggle", "btn-auth-lang"].forEach((id) => {
+    const btn = document.getElementById(id);
+    if (btn) btn.textContent = langLabel;
+  });
+  if (!document.getElementById("st-edit-id").value) {
+    document.getElementById("stock-form-title").textContent = t("stocks.add_title");
+    document.getElementById("st-submit-btn").textContent = t("stocks.btn_save_new");
+  }
+}
+
+async function setLanguage(lang, { persistToServer = true } = {}) {
+  const clean = lang === "de" ? "de" : "en";
+  state.lang = clean;
+  try { localStorage.setItem("stonkarr_lang", clean); } catch {}
+  applyStaticI18n();
+  if (state.auth && state.auth.require_auth && !state.auth.authenticated) {
+    renderAuthScreenTexts();
+  }
+  if (state.data) {
+    renderHeader();
+    renderRunsList();
+    renderCurrentRun();
+    renderJournal();
+    renderStocks();
+    renderSettings();
+    renderOps();
+  }
+  if (persistToServer && state.data) {
+    try {
+      await api("/api/v1/settings", {
+        method: "POST",
+        body: JSON.stringify({ ui_language: clean }),
+      });
+      if (state.data.settings) state.data.settings.ui_language = clean;
+    } catch {}
+    showToast(t("toast.lang_saved"));
+  }
+}
+
+function toggleLanguage() {
+  setLanguage(state.lang === "en" ? "de" : "en", { persistToServer: true });
+}
+
+["btn-lang-toggle", "btn-auth-lang"].forEach((id) => {
+  const btn = document.getElementById(id);
+  if (btn) btn.addEventListener("click", toggleLanguage);
+});
 
 function esc(value) {
   const s = value === null || value === undefined ? "" : String(value);
@@ -45,7 +673,7 @@ function fmtDate(value) {
       month: "2-digit",
       year: "numeric",
     }).formatToParts(d);
-    const get = (t) => (parts.find((p) => p.type === t) || {}).value || "";
+    const get = (type) => (parts.find((p) => p.type === type) || {}).value || "";
     return `${get("day")}-${get("month")}-${get("year")}`;
   } catch {
     return `${pad2(d.getDate())}-${pad2(d.getMonth() + 1)}-${d.getFullYear()}`;
@@ -69,7 +697,7 @@ function fmtDateTime(value) {
       hour12: false,
       hourCycle: "h23",
     }).formatToParts(d);
-    const get = (t) => (parts.find((p) => p.type === t) || {}).value || "";
+    const get = (type) => (parts.find((p) => p.type === type) || {}).value || "";
     const hh = get("hour") === "24" ? "00" : get("hour");
     return `${hh}:${get("minute")} ${get("day")}-${get("month")}-${get("year")}`;
   } catch {
@@ -103,6 +731,7 @@ function toggleTheme() {
   if (btn) btn.addEventListener("click", toggleTheme);
 });
 syncThemeButtons();
+applyStaticI18n();
 
 let toastTimer = null;
 function showToast(message, isError = false) {
@@ -122,7 +751,7 @@ async function api(path, options = {}) {
   const body = await res.json().catch(() => ({}));
   if (res.status === 401) {
     await checkAuthAndBoot();
-    throw new Error(body.error || "Bitte anmelden.");
+    throw new Error(body.error || t("auth.required"));
   }
   if (!res.ok) {
     throw new Error(body.error || `HTTP ${res.status}`);
@@ -132,15 +761,15 @@ async function api(path, options = {}) {
 
 function statusBadge(status) {
   const map = {
-    ok: ["badge-ok", "OK"],
-    sent: ["badge-ok", "Gesendet"],
-    warn: ["badge-warn", "Warnung"],
-    error: ["badge-error", "Fehler"],
-    skipped: ["badge-muted", "Offen"],
-    positiv: ["badge-ok", "Positiv"],
-    negativ: ["badge-error", "Negativ"],
-    neutral: ["badge-muted", "Neutral"],
-    unklar: ["badge-warn", "Unklar"],
+    ok: ["badge-ok", t("badge.ok")],
+    sent: ["badge-ok", t("badge.sent")],
+    warn: ["badge-warn", t("badge.warn")],
+    error: ["badge-error", t("badge.error")],
+    skipped: ["badge-muted", t("badge.skipped")],
+    positiv: ["badge-ok", t("badge.positiv")],
+    negativ: ["badge-error", t("badge.negativ")],
+    neutral: ["badge-muted", t("badge.neutral")],
+    unklar: ["badge-warn", t("badge.unklar")],
   };
   const [cls, label] = map[status] || ["badge-info", status || "-"];
   return `<span class="badge ${cls}">${esc(label)}</span>`;
@@ -148,20 +777,51 @@ function statusBadge(status) {
 
 function actionBadge(action) {
   const a = String(action || "");
-  if (a.includes("Verkauf")) return `<span class="badge badge-error">${esc(a)}</span>`;
-  if (a.includes("Aufstockung") || a.includes("Kauf")) return `<span class="badge badge-ok">${esc(a)}</span>`;
-  if (a.includes("Abwarten") || a.includes("Nicht bewertbar")) return `<span class="badge badge-warn">${esc(a)}</span>`;
-  return `<span class="badge badge-muted">${esc(a)}</span>`;
+  if (a.includes("Verkauf") || a.includes("Sell")) return `<span class="badge badge-error">${esc(t("act.sell"))}</span>`;
+  if (a.includes("Aufstockung") || a.includes("Add")) return `<span class="badge badge-ok">${esc(t("act.add"))}</span>`;
+  if (a.includes("Kauf") || a.includes("Buy")) return `<span class="badge badge-ok">${esc(t("act.buy"))}</span>`;
+  if (a.includes("Nicht bewertbar") || a.includes("Not ratable")) return `<span class="badge badge-warn">${esc(t("act.unratable"))}</span>`;
+  if (a.includes("Abwarten") || a.includes("Wait")) return `<span class="badge badge-warn">${esc(t("act.wait"))}</span>`;
+  if (a.includes("Beobachten") || a.includes("Watch")) return `<span class="badge badge-muted">${esc(t("act.watch"))}</span>`;
+  if (a.includes("Halten") || a.includes("Hold")) return `<span class="badge badge-muted">${esc(t("act.hold"))}</span>`;
+  return `<span class="badge badge-muted">${esc(a || "-")}</span>`;
 }
 
 // ---------------------------------------------------------------------------
 // AUTH & BOOT
 // ---------------------------------------------------------------------------
 
+function renderAuthScreenTexts() {
+  const auth = state.auth || {};
+  const setupWrap = document.getElementById("auth-setup-key-wrap");
+  if (!auth.initialized) {
+    document.getElementById("auth-title").textContent = t("auth.setup_title");
+    document.getElementById("auth-subtitle").textContent = t("auth.setup_sub", {
+      file: auth.setup_key_file || "/secrets/setup_key.txt",
+    });
+    document.getElementById("auth-submit").textContent = t("auth.setup_btn");
+    setupWrap.classList.remove("hidden");
+  } else {
+    document.getElementById("auth-title").textContent = t("auth.login_title");
+    document.getElementById("auth-subtitle").textContent = t("auth.login_sub");
+    document.getElementById("auth-submit").textContent = t("auth.login_btn");
+    setupWrap.classList.add("hidden");
+  }
+}
+
 async function checkAuthAndBoot() {
   const auth = await fetch("/api/v1/auth/status").then((r) => r.json());
   state.auth = auth;
   state.csrfToken = auth.csrf_token || "";
+
+  // Sync saved user language from server if no browser preference was chosen yet
+  try {
+    if (!localStorage.getItem("stonkarr_lang") && (auth.ui_language === "de" || auth.ui_language === "en")) {
+      state.lang = auth.ui_language;
+      localStorage.setItem("stonkarr_lang", state.lang);
+      applyStaticI18n();
+    }
+  } catch {}
 
   const authScreen = document.getElementById("auth-screen");
   const appShell = document.getElementById("app-shell");
@@ -169,19 +829,7 @@ async function checkAuthAndBoot() {
   if (auth.require_auth && !auth.authenticated) {
     authScreen.classList.remove("hidden");
     appShell.classList.add("hidden");
-    const setupWrap = document.getElementById("auth-setup-key-wrap");
-    if (!auth.initialized) {
-      document.getElementById("auth-title").textContent = "Ersteinrichtung – Admin anlegen";
-      document.getElementById("auth-subtitle").textContent =
-        `Einmal-Schluessel aus ${auth.setup_key_file || "/secrets/setup_key.txt"} eingeben und Admin-Passwort waehlen.`;
-      document.getElementById("auth-submit").textContent = "Admin anlegen & anmelden";
-      setupWrap.classList.remove("hidden");
-    } else {
-      document.getElementById("auth-title").textContent = "Stonkarr – Anmeldung";
-      document.getElementById("auth-subtitle").textContent = "Privater Zugang fuer deine Unraid-Instanz.";
-      document.getElementById("auth-submit").textContent = "Anmelden";
-      setupWrap.classList.add("hidden");
-    }
+    renderAuthScreenTexts();
     return;
   }
 
@@ -208,7 +856,7 @@ document.getElementById("auth-form").addEventListener("submit", async (e) => {
       }),
     });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "Anmeldung fehlgeschlagen.");
+    if (!res.ok) throw new Error(data.error || t("auth.failed"));
     document.getElementById("auth-pass").value = "";
     await checkAuthAndBoot();
   } catch (err) {
@@ -218,8 +866,8 @@ document.getElementById("auth-form").addEventListener("submit", async (e) => {
 });
 
 function activateTab(tabId) {
-  document.querySelectorAll(".tab").forEach((t) => {
-    t.classList.toggle("active", t.dataset.tab === tabId);
+  document.querySelectorAll(".tab").forEach((tab) => {
+    tab.classList.toggle("active", tab.dataset.tab === tabId);
   });
   document.querySelectorAll(".tab-panel").forEach((p) => {
     p.classList.toggle("active", p.id === tabId);
@@ -231,6 +879,12 @@ async function loadState() {
     state.data = await api("/api/v1/state");
     if (state.data.auth && state.data.auth.csrf_token) {
       state.csrfToken = state.data.auth.csrf_token;
+    }
+    const serverLang = state.data.settings && state.data.settings.ui_language;
+    if ((serverLang === "de" || serverLang === "en") && serverLang !== state.lang) {
+      state.lang = serverLang;
+      try { localStorage.setItem("stonkarr_lang", serverLang); } catch {}
+      applyStaticI18n();
     }
     renderHeader();
     renderRunsList();
@@ -248,7 +902,7 @@ async function loadState() {
       }
     }
   } catch (err) {
-    showToast(`Fehler beim Laden: ${err.message}`, true);
+    showToast(`${err.message}`, true);
   }
 }
 
@@ -263,17 +917,17 @@ function renderHeader() {
 
   document.getElementById("env-badge").textContent = d.demo_mode ? "DEMO" : `v${d.version}`;
   document.getElementById("scheduler-subtitle").textContent = sched.enabled && !d.demo_mode
-    ? `Naechster Boersentags-Lauf: ${fmtDateTime(sched.next_run_local)} (${sched.timezone})`
-    : "Automatischer Zeitplan pausiert (Demo-Modus oder deaktiviert)";
+    ? t("hdr.next_run", { dt: fmtDateTime(sched.next_run_local), tz: sched.timezone })
+    : t("hdr.paused");
 
   const logoutBtn = d.auth && d.auth.require_auth
-    ? `<button id="btn-logout" class="btn btn-secondary btn-sm" type="button">Abmelden</button>`
+    ? `<button id="btn-logout" class="btn btn-secondary btn-sm" type="button">${esc(t("auth.logout"))}</button>`
     : "";
 
   document.getElementById("header-usage").innerHTML = `
     <span class="pill">Gemini: ${gReq}/${gCap}</span>
     <span class="pill">EODHD: ${eUnits}/${eCap}</span>
-    <span class="pill">Aktien: ${d.stocks.filter((s) => s.enabled).length}</span>
+    <span class="pill">${esc(t("hdr.stocks"))}: ${d.stocks.filter((s) => s.enabled).length}</span>
     ${logoutBtn}
   `;
 
@@ -287,14 +941,14 @@ function renderHeader() {
 }
 
 // ---------------------------------------------------------------------------
-// TAB 1: HEUTE
+// TAB 1: TODAY
 // ---------------------------------------------------------------------------
 
 function renderRunsList() {
   const runs = state.data.runs || [];
   const wrap = document.getElementById("runs-list");
   if (!runs.length) {
-    wrap.innerHTML = `<p class="muted small">Noch keine Berichte gespeichert.</p>`;
+    wrap.innerHTML = `<p class="muted small">${esc(t("today.no_runs"))}</p>`;
     return;
   }
   wrap.innerHTML = runs.map((r) => {
@@ -309,7 +963,7 @@ function renderRunsList() {
           ${statusBadge(r.status)}
         </div>
         <div class="muted small mono">${esc(ts)}</div>
-        <div class="muted small">${r.stocks_count} Aktien · ${r.evidence_count} Belege</div>
+        <div class="muted small">${r.stocks_count} ${esc(t("rep.stocks_unit"))} · ${r.evidence_count} ${esc(t("rep.evidence_unit"))}</div>
       </button>
     `;
   }).join("");
@@ -332,11 +986,11 @@ async function selectRun(runId, { fallbackToFirst = false } = {}) {
     renderCurrentRun();
   } catch (err) {
     if (fallbackToFirst && state.data && state.data.runs && state.data.runs.length > 0) {
-      showToast(`Lauf #${runId} nicht gefunden – zeige neuesten Bericht.`, true);
+      showToast(t("toast.run_not_found", { id: runId }), true);
       await selectRun(state.data.runs[0].id, { fallbackToFirst: false });
       return;
     }
-    showToast(`Bericht konnte nicht geladen werden: ${err.message}`, true);
+    showToast(`${err.message}`, true);
   }
 }
 
@@ -356,38 +1010,38 @@ function renderCurrentRun() {
   const macro = run.macro || {};
   const diag = (run.evidence && run.evidence.diagnostics) || {};
 
-  const fxUsd = macro.eur_fx && macro.eur_fx.USD ? `EUR/USD: ${macro.eur_fx.USD} (${fmtDate(macro.eur_fx_date)})` : "FX: n/v";
-  const benchStr = Object.entries(macro.us_benchmarks || {}).map(([k, v]) => `${k} 5T: ${v.return_5d_pct ?? "-"}%`).join(" · ");
+  const fxUsd = macro.eur_fx && macro.eur_fx.USD ? `EUR/USD: ${macro.eur_fx.USD} (${fmtDate(macro.eur_fx_date)})` : "FX: n/a";
+  const benchStr = Object.entries(macro.us_benchmarks || {}).map(([k, v]) => `${k} ${state.lang === "de" ? "5T" : "5D"}: ${v.return_5d_pct ?? "-"}%`).join(" · ");
 
   document.getElementById("report-header-card").innerHTML = `
     <div class="stock-card-header">
       <div>
-        <h2>Bericht #${run.id} ${run.mode === "live" ? '<span class="badge badge-info">LIVE</span>' : '<span class="badge badge-muted">DEMO</span>'} ${statusBadge(run.status)}</h2>
-        <div class="muted small mono">${esc(fmtDateTime(run.created_at))} · Modell: <code>${esc(run.model_used)}</code> · ${run.latency_ms} ms</div>
+        <h2>${esc(t("rep.report"))} #${run.id} ${run.mode === "live" ? '<span class="badge badge-info">LIVE</span>' : '<span class="badge badge-muted">DEMO</span>'} ${statusBadge(run.status)}</h2>
+        <div class="muted small mono">${esc(fmtDateTime(run.created_at))} · ${esc(t("rep.model"))}: <code>${esc(run.model_used)}</code> · ${run.latency_ms} ms</div>
       </div>
       <div class="muted small" style="text-align:right">
         <div>Tokens: In ${run.input_tokens} · Out ${run.output_tokens} · Thinking ${run.thinking_tokens}</div>
-        <div>Belege: ${run.evidence_count} · Paywall: ${Math.round((run.paywall_ratio || 0) * 100)} %</div>
+        <div>${esc(t("rep.evidence"))}: ${run.evidence_count} · Paywall: ${Math.round((run.paywall_ratio || 0) * 100)} %</div>
       </div>
     </div>
     <div class="meta-strip">
       <span><strong>${esc(fxUsd)}</strong></span>
       ${benchStr ? `<span>Benchmarks: ${esc(benchStr)}</span>` : ""}
-      <span>${esc(rep.mode_label || "Beobachtungsbetrieb")}</span>
+      <span>${esc(rep.mode_label || "Observation mode")}</span>
     </div>
-    ${rep.error ? `<p class="badge badge-error">Fehler: ${esc(rep.error)}</p>` : `<p>${esc(rep.market_regime_summary || "")}</p>`}
+    ${rep.error ? `<p class="badge badge-error">${esc(rep.error)}</p>` : `<p>${esc(rep.market_regime_summary || "")}</p>`}
   `;
 
   const risks = rep.risk_warnings || [];
   const opp = rep.daily_opportunity_priority;
 
   const riskHtml = risks.length
-    ? `<div class="card highlight-risk"><h3>Risiko- / Verkaufswarnungen (${risks.length})</h3>${risks.map((w) => `<div class="mt-sm"><strong>${esc(w.symbol)}</strong> ${actionBadge(w.status)} <span class="badge badge-muted">${w.evidence_score}/10</span><div class="small">${esc(w.reason)}</div></div>`).join("")}</div>`
-    : `<div class="card highlight-neutral"><h3>Risiko-Warnungen</h3><p class="muted small">Keine belegten These-Brueche erkannt.</p></div>`;
+    ? `<div class="card highlight-risk"><h3>${esc(t("rep.risk_title"))} (${risks.length})</h3>${risks.map((w) => `<div class="mt-sm"><strong>${esc(w.symbol)}</strong> ${actionBadge(w.status)} <span class="badge badge-muted">${w.evidence_score}/10</span><div class="small">${esc(w.reason)}</div></div>`).join("")}</div>`
+    : `<div class="card highlight-neutral"><h3>${esc(t("rep.risk_title"))}</h3><p class="muted small">${esc(t("rep.no_risk"))}</p></div>`;
 
   const oppHtml = opp
-    ? `<div class="card highlight-opp"><h3>Tagesprioritaet (max. 1)</h3><div><strong>${esc(opp.symbol)} (${esc(opp.name)})</strong> ${actionBadge(opp.action)} <span class="badge badge-ok">${opp.evidence_score}/10</span></div><p class="small mt-sm">${esc(opp.horizon_5d_summary)}</p><p class="muted small">${esc(opp.execution_note)}</p></div>`
-    : `<div class="card highlight-neutral"><h3>Tagesprioritaet (max. 1)</h3><p class="muted small"><strong>Heute keine ausreichend belegte Handlung.</strong> Enthaltung ist ein gueltiges Ergebnis.</p></div>`;
+    ? `<div class="card highlight-opp"><h3>${esc(t("rep.opp_title"))}</h3><div><strong>${esc(opp.symbol)} (${esc(opp.name)})</strong> ${actionBadge(opp.action)} <span class="badge badge-ok">${opp.evidence_score}/10</span></div><p class="small mt-sm">${esc(opp.horizon_5d_summary)}</p><p class="muted small">${esc(opp.execution_note)}</p></div>`
+    : `<div class="card highlight-neutral"><h3>${esc(t("rep.opp_title"))}</h3><p class="muted small"><strong>${esc(t("rep.no_opp"))}</strong></p></div>`;
 
   document.getElementById("report-highlights").innerHTML = riskHtml + oppHtml;
 
@@ -395,7 +1049,7 @@ function renderCurrentRun() {
   const valBox = document.getElementById("report-validation-box");
   if (issues.length) {
     valBox.classList.remove("hidden");
-    valBox.innerHTML = `<h3>Validierungshinweise (${issues.length})</h3><ul class="small">${issues.map((i) => `<li><strong>[${esc(i.code)}] ${esc(i.symbol)}:</strong> ${esc(i.message)}</li>`).join("")}</ul>`;
+    valBox.innerHTML = `<h3>${esc(t("rep.val_title"))} (${issues.length})</h3><ul class="small">${issues.map((i) => `<li><strong>[${esc(i.code)}] ${esc(i.symbol)}:</strong> ${esc(i.message)}</li>`).join("")}</ul>`;
   } else {
     valBox.classList.add("hidden");
   }
@@ -408,15 +1062,18 @@ function renderCurrentRun() {
   document.getElementById("fb-magnitude").checked = fb ? Boolean(fb.magnitude_realistic) : true;
   document.getElementById("fb-nohallu").checked = fb ? Boolean(fb.no_hallucinations) : true;
   document.getElementById("fb-notes").value = fb ? fb.notes : "";
-  document.getElementById("fb-saved-hint").textContent = fb ? `Gespeichert: ${fmtDateTime(fb.updated_at)}` : "";
+  document.getElementById("fb-saved-hint").textContent = fb ? t("fb.saved", { dt: fmtDateTime(fb.updated_at) }) : "";
 
   const stocks = rep.stocks || [];
+  const d1 = state.lang === "de" ? "1T" : "1D";
+  const d5 = state.lang === "de" ? "5T" : "5D";
+  const d20 = state.lang === "de" ? "20T" : "20D";
   document.getElementById("report-stocks").innerHTML = stocks.length
     ? stocks.map((st) => {
         const p = st.price_data || {};
         const priceLine = p.status === "ok"
-          ? `${esc(p.feed || p.provider)}: ${p.latest_close} ${esc(p.currency || "")} (${esc(fmtDate(p.latest_date))}) · 1T: ${p.return_1d_pct ?? "-"}% · 5T: ${p.return_5d_pct ?? "-"}% · 20T: ${p.return_20d_pct ?? "-"}%`
-          : `Kursbasis fehlt: ${esc(p.reason || "-")}`;
+          ? `${esc(p.feed || p.provider)}: ${p.latest_close} ${esc(p.currency || "")} (${esc(fmtDate(p.latest_date))}) · ${d1}: ${p.return_1d_pct ?? "-"}% · ${d5}: ${p.return_5d_pct ?? "-"}% · ${d20}: ${p.return_20d_pct ?? "-"}%`
+          : `${esc(t("rep.price_missing"))}: ${esc(p.reason || "-")}`;
         const b = st.evidence_score_breakdown || {};
         const h5 = st.horizon_5d || {};
         const h20 = st.horizon_20d || {};
@@ -426,38 +1083,38 @@ function renderCurrentRun() {
             <div class="stock-card-header">
               <div>
                 <strong>${esc(st.symbol)} – ${esc(st.name)}</strong>
-                ${st.is_portfolio_holding ? '<span class="badge badge-info">Depot</span>' : '<span class="badge badge-muted">Watchlist</span>'}
+                ${st.is_portfolio_holding ? `<span class="badge badge-info">${esc(t("rep.holding"))}</span>` : `<span class="badge badge-muted">${esc(t("rep.watchlist"))}</span>`}
                 ${actionBadge(st.status)}
                 <div class="muted small mt-sm">${priceLine}</div>
               </div>
               <div class="score-box">
-                <div class="score-big">${st.evidence_score}/10 <span class="small muted">Belegstaerke</span></div>
-                <div class="muted small">Rel ${b.event_reliability ?? 0}/2 · Oek ${b.economic_link_and_magnitude ?? 0}/2 · Neu ${b.novelty_vs_expectations ?? 0}/2 · Preis ${b.price_basis_usable ?? 0}/2</div>
+                <div class="score-big">${st.evidence_score}/10 <span class="small muted">${esc(t("rep.score_label"))}</span></div>
+                <div class="muted small">Rel ${b.event_reliability ?? 0}/2 · Econ ${b.economic_link_and_magnitude ?? 0}/2 · Nov ${b.novelty_vs_expectations ?? 0}/2 · Price ${b.price_basis_usable ?? 0}/2</div>
               </div>
             </div>
             <div class="small">
-              <ul>${(st.observed_facts || []).map((f) => `<li>${esc(f)}</li>`).join("") || "<li>Keine neuen spezifischen Fakten.</li>"}</ul>
-              <p><strong>Groessenordnung:</strong> ${esc(st.magnitude_vs_company_size || "-")}</p>
+              <ul>${(st.observed_facts || []).map((f) => `<li>${esc(f)}</li>`).join("") || `<li>${esc(t("rep.no_facts"))}</li>`}</ul>
+              <p><strong>${esc(t("rep.magnitude"))}:</strong> ${esc(st.magnitude_vs_company_size || "-")}</p>
             </div>
             <div class="horizon-grid">
               <div class="horizon-box">
-                <h4>5 Handelstage ${statusBadge(h5.direction)}</h4>
-                <div class="small"><strong>Katalysator:</strong> ${esc(h5.catalyst_summary || "-")}</div>
+                <h4>${esc(t("rep.h5_title"))} ${statusBadge(h5.direction)}</h4>
+                <div class="small"><strong>${esc(t("rep.catalyst"))}:</strong> ${esc(h5.catalyst_summary || "-")}</div>
                 <div class="small mt-sm">${esc(h5.thesis || "-")}</div>
-                <div class="muted small mt-sm"><strong>Eingepreist?</strong> ${esc(h5.priced_in_assessment || "-")}</div>
+                <div class="muted small mt-sm"><strong>${esc(t("rep.priced_in"))}</strong> ${esc(h5.priced_in_assessment || "-")}</div>
               </div>
               <div class="horizon-box">
-                <h4>20 Handelstage ${statusBadge(h20.direction)}</h4>
-                <div class="small"><strong>Treiber:</strong> ${esc(h20.catalyst_summary || "-")}</div>
+                <h4>${esc(t("rep.h20_title"))} ${statusBadge(h20.direction)}</h4>
+                <div class="small"><strong>${esc(t("rep.driver"))}:</strong> ${esc(h20.catalyst_summary || "-")}</div>
                 <div class="small mt-sm">${esc(h20.thesis || "-")}</div>
-                <div class="muted small mt-sm"><strong>Einordnung:</strong> ${esc(h20.priced_in_assessment || "-")}</div>
+                <div class="muted small mt-sm"><strong>${esc(t("rep.context"))}:</strong> ${esc(h20.priced_in_assessment || "-")}</div>
               </div>
             </div>
             <div class="small">
-              <div><strong>Gegenargument:</strong> ${esc(st.strongest_counterargument || "-")}</div>
-              <div class="mt-sm"><strong>These hinfaellig wenn:</strong> ${esc(st.invalidation_condition || "-")}</div>
-              <div class="mt-sm muted"><strong>Szenarien:</strong> Bull: ${esc(sc.bull || "-")} | Basis: ${esc(sc.base || "-")} | Bear: ${esc(sc.bear || "-")}</div>
-              ${(st.issues || []).length ? `<div class="mt-sm"><span class="badge badge-warn">Regelhinweis</span> ${esc(st.issues.join(" | "))}</div>` : ""}
+              <div><strong>${esc(t("rep.counter"))}:</strong> ${esc(st.strongest_counterargument || "-")}</div>
+              <div class="mt-sm"><strong>${esc(t("rep.invalidation"))}:</strong> ${esc(st.invalidation_condition || "-")}</div>
+              <div class="mt-sm muted"><strong>${esc(t("rep.scenarios"))}:</strong> Bull: ${esc(sc.bull || "-")} | Base: ${esc(sc.base || "-")} | Bear: ${esc(sc.bear || "-")}</div>
+              ${(st.issues || []).length ? `<div class="mt-sm"><span class="badge badge-warn">${esc(t("rep.rule_note"))}</span> ${esc(st.issues.join(" | "))}</div>` : ""}
             </div>
             <div class="evidence-pills">
               ${(st.cited_evidence || []).map((ev) => `
@@ -465,12 +1122,12 @@ function renderCurrentRun() {
                   <strong>${esc(ev.evidence_id)}</strong> ${esc(ev.source_name)}: ${esc(ev.title.slice(0, 70))}
                   ${ev.likely_paywall ? '<span class="badge badge-warn">Paywall</span>' : ""}
                 </a>
-              `).join("") || '<span class="muted small">Keine Beleg-IDs zitiert.</span>'}
+              `).join("") || `<span class="muted small">${esc(t("rep.no_cited"))}</span>`}
             </div>
           </div>
         `;
       }).join("")
-    : `<div class="card muted">Keine Aktienbewertungen enthalten.</div>`;
+    : `<div class="card muted">${esc(t("rep.no_stocks"))}</div>`;
 
   const ideas = rep.new_ideas || [];
   document.getElementById("report-ideas").innerHTML = ideas.length
@@ -478,26 +1135,26 @@ function renderCurrentRun() {
       <div class="card">
         <strong>${esc(idea.company_name)}</strong> ${idea.ticker_hint ? `<code>${esc(idea.ticker_hint)}</code>` : ""}
         <p class="small mt-sm">${esc(idea.why_affected)}</p>
-        <div class="small"><strong>5T:</strong> ${esc(idea.horizon_5d_view)} · <strong>20T:</strong> ${esc(idea.horizon_20d_view)}</div>
-        <div class="muted small mt-sm"><strong>Risiko:</strong> ${esc(idea.key_risk)}</div>
+        <div class="small"><strong>${d5}:</strong> ${esc(idea.horizon_5d_view)} · <strong>${d20}:</strong> ${esc(idea.horizon_20d_view)}</div>
+        <div class="muted small mt-sm"><strong>${esc(t("rep.risk"))}:</strong> ${esc(idea.key_risk)}</div>
       </div>
     `).join("")
-    : `<div class="card muted small">Keine qualifizierten neuen Ideen ausserhalb deiner Liste im heutigen Suchraum.</div>`;
+    : `<div class="card muted small">${esc(t("rep.no_ideas"))}</div>`;
 
   const failed = diag.failed_sources || [];
   document.getElementById("report-diagnostics").innerHTML = `
     <div class="meta-strip">
-      <span>Belege: ${diag.total_evidence ?? 0}</span>
-      <span>Duplikate entfernt: ${diag.duplicates_collapsed ?? 0}</span>
+      <span>${esc(t("rep.evidence"))}: ${diag.total_evidence ?? 0}</span>
+      <span>${esc(t("rep.dups"))}: ${diag.duplicates_collapsed ?? 0}</span>
       <span>Headline-only: ${Math.round((diag.headline_only_ratio || 0) * 100)} %</span>
-      <span>Ausgefallene Quellen: ${failed.length}</span>
+      <span>${esc(t("rep.failed_sources"))}: ${failed.length}</span>
     </div>
-    ${failed.length ? `<div class="small"><strong>Ausgefallen:</strong> ${failed.map((f) => `${esc(f.source)} (${esc(f.error)})`).join(", ")}</div>` : ""}
+    ${failed.length ? `<div class="small"><strong>${esc(t("rep.failed_label"))}:</strong> ${failed.map((f) => `${esc(f.source)} (${esc(f.error)})`).join(", ")}</div>` : ""}
   `;
   const allEv = (run.evidence && run.evidence.evidence) || [];
   document.getElementById("report-evidence-list").innerHTML = `
     <table>
-      <thead><tr><th>ID</th><th>Bezug</th><th>Quelle</th><th>Titel</th></tr></thead>
+      <thead><tr><th>ID</th><th>${esc(t("rep.th_ref"))}</th><th>${esc(t("rep.th_src"))}</th><th>${esc(t("rep.th_title"))}</th></tr></thead>
       <tbody>${allEv.map((e) => `<tr><td><code>${esc(e.evidence_id)}</code></td><td>${esc(e.related_symbol)}</td><td>${esc(e.source_name)}</td><td><a href="${safeUrl(e.url)}" target="_blank" rel="noopener noreferrer">${esc(e.title)}</a></td></tr>`).join("")}</tbody>
     </table>
   `;
@@ -505,7 +1162,7 @@ function renderCurrentRun() {
 }
 
 // ---------------------------------------------------------------------------
-// TAB 2: PROGNOSEJOURNAL
+// TAB 2: FORECAST JOURNAL
 // ---------------------------------------------------------------------------
 
 function renderJournal() {
@@ -515,32 +1172,33 @@ function renderJournal() {
 
   document.getElementById("journal-stats-cards").innerHTML = `
     <div class="card">
-      <h3>5-Handelstage-Bilanz (Live)</h3>
-      <div class="small">Archiviert: <strong>${h5.total_live_forecasts || 0}</strong> · Ausgewertet: <strong>${h5.evaluated_count || 0}</strong></div>
-      <div class="small mt-sm">Richtungs-Trefferquote: <strong>${h5.hit_rate_pct !== null && h5.hit_rate_pct !== undefined ? `${h5.hit_rate_pct} %` : "noch offen"}</strong> · Ø Rendite: <strong>${h5.avg_return_pct !== null && h5.avg_return_pct !== undefined ? `${h5.avg_return_pct} %` : "-"}</strong></div>
+      <h3>${esc(t("journal.h5_title"))}</h3>
+      <div class="small">${esc(t("journal.archived"))}: <strong>${h5.total_live_forecasts || 0}</strong> · ${esc(t("journal.evaluated"))}: <strong>${h5.evaluated_count || 0}</strong></div>
+      <div class="small mt-sm">${esc(t("journal.hit_rate"))}: <strong>${h5.hit_rate_pct !== null && h5.hit_rate_pct !== undefined ? `${h5.hit_rate_pct} %` : esc(t("journal.pending"))}</strong> · ${esc(t("journal.avg_ret"))}: <strong>${h5.avg_return_pct !== null && h5.avg_return_pct !== undefined ? `${h5.avg_return_pct} %` : "-"}</strong></div>
     </div>
     <div class="card">
-      <h3>20-Handelstage-Bilanz (Live)</h3>
-      <div class="small">Archiviert: <strong>${h20.total_live_forecasts || 0}</strong> · Ausgewertet: <strong>${h20.evaluated_count || 0}</strong></div>
-      <div class="small mt-sm">Richtungs-Trefferquote: <strong>${h20.hit_rate_pct !== null && h20.hit_rate_pct !== undefined ? `${h20.hit_rate_pct} %` : "noch offen"}</strong> · Ø Rendite: <strong>${h20.avg_return_pct !== null && h20.avg_return_pct !== undefined ? `${h20.avg_return_pct} %` : "-"}</strong></div>
+      <h3>${esc(t("journal.h20_title"))}</h3>
+      <div class="small">${esc(t("journal.archived"))}: <strong>${h20.total_live_forecasts || 0}</strong> · ${esc(t("journal.evaluated"))}: <strong>${h20.evaluated_count || 0}</strong></div>
+      <div class="small mt-sm">${esc(t("journal.hit_rate"))}: <strong>${h20.hit_rate_pct !== null && h20.hit_rate_pct !== undefined ? `${h20.hit_rate_pct} %` : esc(t("journal.pending"))}</strong> · ${esc(t("journal.avg_ret"))}: <strong>${h20.avg_return_pct !== null && h20.avg_return_pct !== undefined ? `${h20.avg_return_pct} %` : "-"}</strong></div>
     </div>
   `;
 
   const rows = state.data.forecasts || [];
+  const dUnit = state.lang === "de" ? "T" : "D";
   document.getElementById("journal-table-wrap").innerHTML = rows.length
     ? `
       <table>
-        <thead><tr><th>Datum</th><th>Aktie</th><th>Horizont</th><th>Richtung</th><th>Score</th><th>Referenzkurs</th><th>Ergebnis</th></tr></thead>
+        <thead><tr><th>${esc(t("journal.th_date"))}</th><th>${esc(t("journal.th_stock"))}</th><th>${esc(t("journal.th_horizon"))}</th><th>${esc(t("journal.th_dir"))}</th><th>${esc(t("journal.th_score"))}</th><th>${esc(t("journal.th_ref"))}</th><th>${esc(t("journal.th_out"))}</th></tr></thead>
         <tbody>
           ${rows.map((f) => {
             const outCell = f.outcome_return_pct !== null && f.outcome_return_pct !== undefined
-              ? `<strong>${f.outcome_return_pct > 0 ? "+" : ""}${f.outcome_return_pct} %</strong> (${f.outcome_price} am ${esc(fmtDate(f.outcome_date))}) ${f.outcome_hit === 1 ? '<span class="badge badge-ok">Treffer</span>' : (f.outcome_hit === 0 ? '<span class="badge badge-error">Fehl</span>' : "")}`
-              : `<span class="muted">ausstehend</span>`;
+              ? `<strong>${f.outcome_return_pct > 0 ? "+" : ""}${f.outcome_return_pct} %</strong> (${f.outcome_price} ${esc(t("journal.on_date"))} ${esc(fmtDate(f.outcome_date))}) ${f.outcome_hit === 1 ? `<span class="badge badge-ok">${esc(t("journal.hit"))}</span>` : (f.outcome_hit === 0 ? `<span class="badge badge-error">${esc(t("journal.miss"))}</span>` : "")}`
+              : `<span class="muted">${esc(t("journal.pending"))}</span>`;
             return `
               <tr>
                 <td class="small mono">${esc(fmtDateTime(f.created_at))} <span class="badge badge-muted">${esc(f.run_mode)}</span></td>
                 <td><strong>${esc(f.symbol)}</strong></td>
-                <td>${f.horizon_days}T</td>
+                <td>${f.horizon_days}${dUnit}</td>
                 <td>${statusBadge(f.direction)}</td>
                 <td>${f.evidence_score}/10</td>
                 <td class="small">${f.reference_price ?? "-"} ${esc(f.reference_currency || "")}</td>
@@ -551,11 +1209,11 @@ function renderJournal() {
         </tbody>
       </table>
     `
-    : `<p class="muted small">Noch keine Prognosen archiviert.</p>`;
+    : `<p class="muted small">${esc(t("journal.empty"))}</p>`;
 }
 
 // ---------------------------------------------------------------------------
-// TAB 3: DEPOT & AKTIEN
+// TAB 3: PORTFOLIO & STOCKS
 // ---------------------------------------------------------------------------
 
 function renderStocks() {
@@ -567,35 +1225,34 @@ function renderStocks() {
   const cls = eodOnly > cap ? "over" : (pct >= 80 ? "warn" : "");
 
   document.getElementById("stocks-budget-card").innerHTML = `
-    <div class="eyebrow">API-Kontingent</div>
-    <h3>Gratis-Kontingent-Vorschau</h3>
+    <div class="eyebrow">${esc(t("stocks.budget_eyebrow"))}</div>
+    <h3>${esc(t("stocks.budget_title"))}</h3>
     <div class="small">
-      <strong>${proj.enabled_total_stocks || 0} aktive Aktien</strong> (${proj.enabled_us_stocks || 0} gratis via Alpaca · ${proj.enabled_non_us_stocks || 0} via EODHD) ·
-      EUR/USD ueber Frankfurter/EZB spart 2 Einheiten/Tag.
+      <strong>${proj.enabled_total_stocks || 0} ${esc(t("stocks.budget_active"))}</strong> (${proj.enabled_us_stocks || 0} ${esc(t("stocks.budget_via_alpaca"))} · ${proj.enabled_non_us_stocks || 0} ${esc(t("stocks.budget_via_eodhd"))}) ·
+      ${esc(t("stocks.budget_fx"))}
     </div>
     <div class="budget-bar-bg"><div class="budget-bar-fill ${cls}" style="width:${pct}%"></div></div>
-    <div class="muted small mono">EODHD-Bedarf inkl. 3 neue Ideen: <strong>${eodOnly} / ${cap} Einheiten/Tag</strong></div>
+    <div class="muted small mono">${esc(t("stocks.budget_need"))}: <strong>${eodOnly} / ${cap} ${esc(t("stocks.budget_units"))}</strong></div>
   `;
 
-  // Trade Republic Import Panel
   document.getElementById("import-dir-path").textContent = d.import_dir || "/import";
   const trOn = d.settings && d.settings.tr_import_enabled !== false && !d.demo_mode;
-  document.getElementById("import-status-badge").textContent = trOn ? "Watcher aktiv (10 s)" : "Watcher pausiert";
+  document.getElementById("import-status-badge").textContent = trOn ? t("import.active") : t("import.paused");
   const history = d.import_history || [];
   document.getElementById("import-history-wrap").innerHTML = history.length
-    ? `<div class="small muted">Letzter Import (<span class="mono">${esc(fmtDateTime(history[0].created_at))}</span>): ${statusBadge(history[0].status)} ${esc(history[0].summary)} ${history[0].error_message ? `<span class="badge badge-error">${esc(history[0].error_message)}</span>` : ""}</div>`
-    : `<div class="small muted">Noch kein CSV-Import durchgefuehrt.</div>`;
+    ? `<div class="small muted">${esc(t("import.last"))} (<span class="mono">${esc(fmtDateTime(history[0].created_at))}</span>): ${statusBadge(history[0].status)} ${esc(history[0].summary)} ${history[0].error_message ? `<span class="badge badge-error">${esc(history[0].error_message)}</span>` : ""}</div>`
+    : `<div class="small muted">${esc(t("import.none"))}</div>`;
 
   document.getElementById("stocks-table-wrap").innerHTML = `
     <table>
-      <thead><tr><th>Aktiv</th><th>Aktie</th><th>Kurs- &amp; News-Zuordnung</th><th>Aktion</th></tr></thead>
+      <thead><tr><th>${esc(t("stocks.th_active"))}</th><th>${esc(t("stocks.th_stock"))}</th><th>${esc(t("stocks.th_mapping"))}</th><th>${esc(t("stocks.th_action"))}</th></tr></thead>
       <tbody>
         ${(d.stocks || []).map((st) => `
           <tr>
             <td><input type="checkbox" class="toggle-stock" data-id="${st.id}" ${st.enabled ? "checked" : ""} /></td>
             <td>
               <strong>${esc(st.symbol)}</strong> – ${esc(st.name)}
-              ${st.is_portfolio_holding ? '<span class="badge badge-info">Depot</span>' : '<span class="badge badge-muted">Watchlist</span>'}
+              ${st.is_portfolio_holding ? `<span class="badge badge-info">${esc(t("rep.holding"))}</span>` : `<span class="badge badge-muted">${esc(t("rep.watchlist"))}</span>`}
               <div class="muted small">${esc(st.sector || "-")}</div>
             </td>
             <td class="small">
@@ -605,8 +1262,8 @@ function renderStocks() {
             </td>
             <td>
               <div class="action-group">
-                <button class="btn btn-secondary btn-sm edit-stock" data-id="${st.id}" type="button">Bearbeiten</button>
-                <button class="btn btn-danger btn-sm del-stock" data-id="${st.id}" type="button">Entfernen</button>
+                <button class="btn btn-secondary btn-sm edit-stock" data-id="${st.id}" type="button">${esc(t("stocks.btn_edit"))}</button>
+                <button class="btn btn-danger btn-sm del-stock" data-id="${st.id}" type="button">${esc(t("stocks.btn_delete"))}</button>
               </div>
             </td>
           </tr>
@@ -642,8 +1299,8 @@ function renderStocks() {
       document.getElementById("st-earnings").value = st.next_earnings_date || "";
       document.getElementById("st-summary").value = st.business_summary || "";
       document.getElementById("st-holding").checked = Boolean(st.is_portfolio_holding);
-      document.getElementById("stock-form-title").textContent = `Bearbeite: ${st.symbol} – ${st.name}`;
-      document.getElementById("st-submit-btn").textContent = "Aenderungen speichern";
+      document.getElementById("stock-form-title").textContent = t("stocks.edit_title", { sym: st.symbol, name: st.name });
+      document.getElementById("st-submit-btn").textContent = t("stocks.btn_save_edit");
       document.getElementById("st-cancel-btn").classList.remove("hidden");
       document.getElementById("stock-advanced-details").open = false;
       const details = document.getElementById("stock-editor-details");
@@ -656,20 +1313,20 @@ function renderStocks() {
     btn.addEventListener("click", async () => {
       await api(`/api/v1/stocks/${btn.dataset.id}`, { method: "DELETE" });
       await loadState();
-      showToast("Aktie entfernt.");
+      showToast(t("toast.stock_deleted"));
     });
   });
 
   document.getElementById("sources-table-wrap").innerHTML = `
     <table>
-      <thead><tr><th>Aktiv</th><th>Quelle</th><th>URL</th><th></th></tr></thead>
+      <thead><tr><th>${esc(t("stocks.th_active"))}</th><th>${esc(t("sources.th_source"))}</th><th>URL</th><th></th></tr></thead>
       <tbody>
         ${(d.sources || []).map((s) => `
           <tr>
             <td><input type="checkbox" class="toggle-src" data-id="${s.id}" ${s.enabled ? "checked" : ""} /></td>
             <td><strong>${esc(s.name)}</strong></td>
             <td class="small"><code>${esc(s.url)}</code></td>
-            <td><button class="btn btn-danger btn-sm del-src" data-id="${s.id}" type="button">Entfernen</button></td>
+            <td><button class="btn btn-danger btn-sm del-src" data-id="${s.id}" type="button">${esc(t("stocks.btn_delete"))}</button></td>
           </tr>
         `).join("")}
       </tbody>
@@ -691,7 +1348,7 @@ function renderStocks() {
 }
 
 // ---------------------------------------------------------------------------
-// TAB 4: EINSTELLUNGEN & PUSH
+// TAB 4: SETTINGS & PUSH
 // ---------------------------------------------------------------------------
 
 function renderSettings() {
@@ -702,7 +1359,7 @@ function renderSettings() {
     const el = document.getElementById(`status-${key}`);
     if (!el) continue;
     el.className = info.configured ? "badge badge-ok" : "badge badge-muted";
-    el.textContent = info.configured ? `gespeichert (${info.masked})` : "nicht hinterlegt";
+    el.textContent = info.configured ? `${t("secrets.saved")} (${info.masked})` : t("secrets.not_set");
   }
 
   document.getElementById("set-sched-enabled").checked = Boolean(s.scheduler_enabled);
@@ -730,17 +1387,17 @@ function renderSettings() {
   document.getElementById("outbox-table-wrap").innerHTML = outbox.length
     ? `
       <table>
-        <thead><tr><th>Zeit (24h)</th><th>Kanal</th><th>Status</th><th>Nachricht / Fehler</th></tr></thead>
+        <thead><tr><th>${esc(t("outbox.th_time"))}</th><th>${esc(t("outbox.th_channel"))}</th><th>${esc(t("outbox.th_status"))}</th><th>${esc(t("outbox.th_msg"))}</th></tr></thead>
         <tbody>
           ${outbox.map((n) => `<tr><td class="small mono">${esc(fmtDateTime(n.created_at))}</td><td><code>${esc(n.channel)}</code></td><td>${statusBadge(n.status)}</td><td class="small">${esc(n.message_preview)} ${n.error_message ? `<span class="badge badge-error">${esc(n.error_message)}</span>` : ""}</td></tr>`).join("")}
         </tbody>
       </table>
     `
-    : `<p class="muted small">Noch keine Benachrichtigungen versendet.</p>`;
+    : `<p class="muted small">${esc(t("outbox.empty"))}</p>`;
 }
 
 // ---------------------------------------------------------------------------
-// TAB 5: BETRIEB & BACKUPS
+// TAB 5: SYSTEM & BACKUPS
 // ---------------------------------------------------------------------------
 
 function renderOps() {
@@ -748,16 +1405,16 @@ function renderOps() {
   const sched = d.scheduler || {};
   document.getElementById("ops-status-cards").innerHTML = `
     <div class="card">
-      <div class="eyebrow">System</div>
-      <h3>Container &amp; Version</h3>
+      <div class="eyebrow">${esc(t("ops.sys_eyebrow"))}</div>
+      <h3>${esc(t("ops.container_title"))}</h3>
       <div class="small">Version: <strong>v${esc(d.version)}</strong> · Build: <code>${esc(d.build_sha)}</code> · DB-Schema: <strong>v${d.schema_version}</strong></div>
-      <div class="small mt-sm">Umgebung: <code>${esc(d.app_env)}</code> · Auth aktiv: <strong>${d.auth && d.auth.require_auth ? "Ja" : "Nein (Lokal)"}</strong> · Import: <code>${esc(d.import_dir || "/import")}</code></div>
+      <div class="small mt-sm">${esc(t("ops.env"))}: <code>${esc(d.app_env)}</code> · ${esc(t("ops.auth_active"))}: <strong>${d.auth && d.auth.require_auth ? esc(t("ops.yes")) : esc(t("ops.no_local"))}</strong> · Import: <code>${esc(d.import_dir || "/import")}</code></div>
     </div>
     <div class="card">
-      <div class="eyebrow">Automatik</div>
-      <h3>Scheduler &amp; Auto-Backup</h3>
-      <div class="small">Hintergrund-Scheduler: ${sched.running ? '<span class="badge badge-ok">Laeuft</span>' : '<span class="badge badge-warn">Aus</span>'} · Naechster Lauf: <strong class="mono">${esc(fmtDateTime(sched.next_run_local))}</strong></div>
-      <div class="small mt-sm">Letztes Auto-Backup: <strong class="mono">${esc(sched.last_backup_date ? fmtDate(sched.last_backup_date) : "beim naechsten Tick")}</strong> ${sched.last_error ? `<span class="badge badge-error">${esc(sched.last_error)}</span>` : ""}</div>
+      <div class="eyebrow">${esc(t("ops.auto_eyebrow"))}</div>
+      <h3>${esc(t("ops.sched_title"))}</h3>
+      <div class="small">${esc(t("ops.bg_sched"))}: ${sched.running ? `<span class="badge badge-ok">${esc(t("ops.running"))}</span>` : `<span class="badge badge-warn">${esc(t("ops.stopped"))}</span>`} · ${esc(t("ops.next_run"))}: <strong class="mono">${esc(fmtDateTime(sched.next_run_local))}</strong></div>
+      <div class="small mt-sm">${esc(t("ops.last_backup"))}: <strong class="mono">${esc(sched.last_backup_date ? fmtDate(sched.last_backup_date) : t("ops.next_tick"))}</strong> ${sched.last_error ? `<span class="badge badge-error">${esc(sched.last_error)}</span>` : ""}</div>
     </div>
   `;
 
@@ -765,25 +1422,25 @@ function renderOps() {
   document.getElementById("ops-providers-table").innerHTML = checks.length
     ? `
       <table>
-        <thead><tr><th>Anbieter</th><th>Status</th><th>Latenz</th><th>Zusammenfassung</th></tr></thead>
+        <thead><tr><th>${esc(t("ops.th_provider"))}</th><th>Status</th><th>${esc(t("ops.th_latency"))}</th><th>${esc(t("ops.th_summary"))}</th></tr></thead>
         <tbody>${checks.map((c) => `<tr><td><code>${esc(c.provider)}</code></td><td>${statusBadge(c.status)}</td><td class="small mono">${c.latency_ms} ms</td><td class="small">${esc(c.summary)}</td></tr>`).join("")}</tbody>
       </table>
     `
-    : `<p class="muted small">Noch kein Anbieter-Check ausgefuehrt.</p>`;
+    : `<p class="muted small">${esc(t("ops.no_checks"))}</p>`;
 
   const backups = d.backups || [];
   document.getElementById("backups-table-wrap").innerHTML = backups.length
     ? `
       <table>
-        <thead><tr><th>Datei</th><th>Groesse</th><th>Erstellt (24h)</th></tr></thead>
+        <thead><tr><th>${esc(t("ops.th_file"))}</th><th>${esc(t("ops.th_size"))}</th><th>${esc(t("ops.th_created"))}</th></tr></thead>
         <tbody>${backups.map((b) => `<tr><td><code>${esc(b.filename)}</code></td><td class="small mono">${Math.round(b.size_bytes / 1024)} KiB</td><td class="small mono">${esc(fmtDateTime(b.modified_at))}</td></tr>`).join("")}</tbody>
       </table>
     `
-    : `<p class="muted small">Noch keine Backups vorhanden.</p>`;
+    : `<p class="muted small">${esc(t("ops.no_backups"))}</p>`;
 }
 
 // ---------------------------------------------------------------------------
-// EVENT HANDLER
+// EVENT HANDLERS
 // ---------------------------------------------------------------------------
 
 document.querySelectorAll(".tab").forEach((tabBtn) => {
@@ -805,14 +1462,14 @@ async function startRun(mode) {
   const b2 = document.getElementById("btn-run-live");
   b1.disabled = true;
   b2.disabled = true;
-  showToast(mode === "demo" ? "Starte Demo-Lauf…" : "Sammle echte Quellen & starte KI-Analyse…");
+  showToast(mode === "demo" ? t("toast.demo_start") : t("toast.live_start"));
   try {
     const res = await api("/api/v1/runs", { method: "POST", body: JSON.stringify({ mode, notify: false }) });
     await loadState();
     if (res.run && res.run.id) await selectRun(res.run.id);
-    showToast("Tagesbericht fertig.");
+    showToast(t("toast.run_done"));
   } catch (err) {
-    showToast(`Fehler: ${err.message}`, true);
+    showToast(`${err.message}`, true);
   } finally {
     b1.disabled = false;
     b2.disabled = false;
@@ -839,9 +1496,9 @@ document.getElementById("feedback-form").addEventListener("submit", async (e) =>
       }),
     });
     await selectRun(state.selectedRunId);
-    showToast("Bewertung gespeichert.");
+    showToast(t("toast.fb_saved"));
   } catch (err) {
-    showToast(`Fehler: ${err.message}`, true);
+    showToast(`${err.message}`, true);
   }
 });
 
@@ -849,9 +1506,9 @@ document.getElementById("btn-eval-forecasts").addEventListener("click", async ()
   try {
     const res = await api("/api/v1/forecasts/evaluate", { method: "POST", body: "{}" });
     await loadState();
-    showToast(`${res.evaluated_count || 0} faellige Prognose(n) ausgewertet.`);
+    showToast(t("toast.eval_done", { n: res.evaluated_count || 0 }));
   } catch (err) {
-    showToast(`Fehler: ${err.message}`, true);
+    showToast(`${err.message}`, true);
   }
 });
 
@@ -860,8 +1517,8 @@ function resetStockForm() {
   document.getElementById("st-edit-id").value = "";
   document.getElementById("st-market").value = "";
   document.getElementById("stock-advanced-details").open = false;
-  document.getElementById("stock-form-title").textContent = "+ Neue Aktie hinzufuegen (nur Symbol & Name noetig)";
-  document.getElementById("st-submit-btn").textContent = "Aktie speichern (Rest automatisch)";
+  document.getElementById("stock-form-title").textContent = t("stocks.add_title");
+  document.getElementById("st-submit-btn").textContent = t("stocks.btn_save_new");
   document.getElementById("st-cancel-btn").classList.add("hidden");
 }
 
@@ -873,9 +1530,9 @@ document.getElementById("btn-enrich-all").addEventListener("click", async () => 
   try {
     const res = await api("/api/v1/stocks/enrich-all", { method: "POST", body: "{}" });
     await loadState();
-    showToast(`${res.updated_count || 0} Aktien automatisch ergaenzt.`);
+    showToast(t("toast.enriched", { n: res.updated_count || 0 }));
   } catch (err) {
-    showToast(`Fehler: ${err.message}`, true);
+    showToast(`${err.message}`, true);
   } finally {
     btn.disabled = false;
   }
@@ -906,15 +1563,15 @@ document.getElementById("stock-form").addEventListener("submit", async (e) => {
   try {
     if (editId) {
       await api(`/api/v1/stocks/${editId}`, { method: "PUT", body: JSON.stringify(payload) });
-      showToast("Aktie aktualisiert.");
+      showToast(t("toast.stock_updated"));
     } else {
       await api("/api/v1/stocks", { method: "POST", body: JSON.stringify(payload) });
-      showToast("Aktie gespeichert & automatisch ergaenzt.");
+      showToast(t("toast.stock_added"));
     }
     resetStockForm();
     await loadState();
   } catch (err) {
-    showToast(`Fehler: ${err.message}`, true);
+    showToast(`${err.message}`, true);
   }
 });
 
@@ -931,9 +1588,9 @@ document.getElementById("source-form").addEventListener("submit", async (e) => {
     });
     e.target.reset();
     await loadState();
-    showToast("RSS-Quelle gespeichert.");
+    showToast(t("toast.source_added"));
   } catch (err) {
-    showToast(`Fehler: ${err.message}`, true);
+    showToast(`${err.message}`, true);
   }
 });
 
@@ -955,9 +1612,9 @@ document.getElementById("secrets-form").addEventListener("submit", async (e) => 
       document.getElementById(id).value = "";
     });
     await loadState();
-    showToast("Schluessel sicher in /secrets/secrets.json gespeichert.");
+    showToast(t("toast.secrets_saved"));
   } catch (err) {
-    showToast(`Fehler: ${err.message}`, true);
+    showToast(`${err.message}`, true);
   }
 });
 
@@ -965,13 +1622,14 @@ document.getElementById("settings-form").addEventListener("submit", async (e) =>
   e.preventDefault();
   const timeVal = document.getElementById("set-time").value.trim();
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(timeVal)) {
-    showToast("Bitte Uhrzeit im 24h-Format HH:MM eingeben (z. B. 17:15 oder 07:30).", true);
+    showToast(t("toast.time_invalid"), true);
     return;
   }
   try {
     await api("/api/v1/settings", {
       method: "POST",
       body: JSON.stringify({
+        ui_language: state.lang,
         scheduler_enabled: document.getElementById("set-sched-enabled").checked,
         schedule_preset: document.getElementById("set-preset").value,
         schedule_timezone: document.getElementById("set-tz").value.trim(),
@@ -993,9 +1651,9 @@ document.getElementById("settings-form").addEventListener("submit", async (e) =>
       }),
     });
     await loadState();
-    showToast("Einstellungen gespeichert.");
+    showToast(t("toast.settings_saved"));
   } catch (err) {
-    showToast(`Fehler: ${err.message}`, true);
+    showToast(`${err.message}`, true);
   }
 });
 
@@ -1007,12 +1665,12 @@ document.getElementById("btn-scan-import").addEventListener("click", async () =>
     await loadState();
     if (res.processed_files > 0) {
       const first = res.results[0];
-      showToast(first.ok ? first.summary : `Import-Fehler: ${first.error}`, !first.ok);
+      showToast(first.ok ? first.summary : `${first.error}`, !first.ok);
     } else {
-      showToast("Keine CSV-Datei im Watch-Ordner gefunden.");
+      showToast(t("toast.no_csv_found"));
     }
   } catch (err) {
-    showToast(`Import-Scan Fehler: ${err.message}`, true);
+    showToast(`${err.message}`, true);
   } finally {
     btn.disabled = false;
   }
@@ -1029,9 +1687,9 @@ document.getElementById("tr-csv-file").addEventListener("change", async (e) => {
       body: JSON.stringify({ csv_text: csvText, filename: file.name }),
     });
     await loadState();
-    showToast(res.summary || "CSV erfolgreich importiert.");
+    showToast(res.summary || t("toast.csv_ok"));
   } catch (err) {
-    showToast(`CSV-Import Fehler: ${err.message}`, true);
+    showToast(`${err.message}`, true);
   } finally {
     input.value = "";
   }
@@ -1043,25 +1701,25 @@ document.getElementById("btn-test-notify").addEventListener("click", async () =>
     await loadState();
     const first = (res.results || [])[0];
     if (first && first.status === "sent") {
-      showToast(`Pushover gesendet${first.url ? ` (Link: ${first.url})` : ""}`);
+      showToast(`${t("toast.push_sent")}${first.url ? ` (${first.url})` : ""}`);
     } else {
-      showToast(`Pushover-Fehler: ${(first && first.error) || "Unbekannter Fehler"}`, true);
+      showToast(`${(first && first.error) || "Pushover error"}`, true);
     }
   } catch (err) {
-    showToast(`Pushover-Test Fehler: ${err.message}`, true);
+    showToast(`${err.message}`, true);
   }
 });
 
 document.getElementById("btn-check-providers").addEventListener("click", async () => {
   const btn = document.getElementById("btn-check-providers");
   btn.disabled = true;
-  showToast("Pruefe alle Anbieter…");
+  showToast(t("toast.checking_providers"));
   try {
     await api("/api/v1/providers/check", { method: "POST", body: "{}" });
     await loadState();
-    showToast("Anbieter-Check abgeschlossen.");
+    showToast(t("toast.providers_done"));
   } catch (err) {
-    showToast(`Fehler: ${err.message}`, true);
+    showToast(`${err.message}`, true);
   } finally {
     btn.disabled = false;
   }
@@ -1071,9 +1729,9 @@ document.getElementById("btn-create-backup").addEventListener("click", async () 
   try {
     const res = await api("/api/v1/backups", { method: "POST", body: "{}" });
     await loadState();
-    showToast(`Backup erstellt: ${res.backup.filename}`);
+    showToast(t("toast.backup_done", { file: res.backup.filename }));
   } catch (err) {
-    showToast(`Backup-Fehler: ${err.message}`, true);
+    showToast(`${err.message}`, true);
   }
 });
 

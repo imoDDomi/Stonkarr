@@ -1,22 +1,23 @@
 # AGENTS.md – Stonkarr
 
-Kurzanleitung fuer lokale Entwicklung und KI-Agenten in diesem Repository.
+Quick reference for local development and coding agents working in this repository.
 
-## Architektur auf einen Blick
-- **Einzelcontainer, reine Python-Standardbibliothek (Python 3.9+ / Container: Python 3.12):** 0 Drittanbieter-Python-Pakete, 0 externe Frontend-CDNs.
-- **Code:** `app/` (Backend + statische Web-UI unter `app/static/`), `deploy/` (`Dockerfile`, Unraid-Template, GHCR-Startup-Skript), `scripts/dev` (einheitlicher Einstieg), `tests/` (Unit- & Integrationstests).
-- **Persistenz:** Zwei getrennte Verzeichnisse – `DATA_DIR` (SQLite im WAL-Modus + Online-Backups) und `SECRETS_DIR` (`secrets.json` mit `chmod 600`, `auth.json`, Einmal-`setup_key.txt`). Lokal standardmaessig unter `.local/`.
+## Architecture Overview
+- **Single container, pure Python Standard Library (Python 3.12 in container, compatible with Python 3.9+ locally):** 0 third-party Python packages, 0 external frontend CDNs.
+- **Default language:** English (`en`) across repository documentation and UI, with live switchable German (`de`) persisted in SQLite (`ui_language`) and `localStorage`.
+- **Code layout:** `app/` (backend + self-hosted static UI in `app/static/`), `deploy/` (`Dockerfile`, Unraid template, GHCR login script), `scripts/dev` (unified CLI), `tests/` (unit & integration tests).
+- **Persistence:** Three separated volumes — `DATA_DIR` (`/data`, WAL-mode SQLite + online backups), `SECRETS_DIR` (`/secrets`, `secrets.json`, `auth.json`, hashed `sessions.json`, one-time `setup_key.txt`), and `IMPORT_DIR` (`/import`, Trade Republic CSV watch folder with immediate post-read deletion). Locally defaults to `.local/`.
 
-## Standard-Kommandos (immer ueber `./scripts/dev`)
-- `./scripts/dev setup` – Prueft Python 3.9+ und legt lokale Ordner unter `.local/` an.
-- `./scripts/dev check` – Vollpruefung: Bytecode-Compile, Pflichtdateien, Stdlib-Only-AST-Pruefung, Frontend-DOM-ID-Abgleich, Geheimnis-Hygiene und komplette Testsuite.
-- `./scripts/dev test` – Fuehrt alle Tests unter `tests/` aus.
-- `./scripts/dev demo` – Startet die App im isolierten Demo-Modus (`.local/demo`, 0 externe API-Aufrufe, ohne Login).
-- `./scripts/dev start` – Startet die App lokal mit `.local/` (Live-faehig).
-- `./scripts/dev image-test` – Baut `deploy/Dockerfile`, prueft `/health/live`, `/health/ready`, Demo-Lauf, Online-Backup, sauberen `SIGTERM`-Stopp und Persistenz nach Container-Neustart.
+## Standard Commands (Always Use `./scripts/dev`)
+- `./scripts/dev setup` – Verifies Python 3.9+ and creates local `.local/` directories.
+- `./scripts/dev check` – Full gate: bytecode compile, required files, stdlib-only AST audit, frontend DOM-ID verification, zero-CDN check, secret hygiene, and full test suite.
+- `./scripts/dev test` – Runs all tests under `tests/`.
+- `./scripts/dev demo` – Starts Stonkarr in isolated demo mode (`.local/demo`, 0 external API calls, no auth).
+- `./scripts/dev start` – Starts Stonkarr locally with `.local/`.
+- `./scripts/dev image-test` – Builds `deploy/Dockerfile`, verifies `/health/live`, `/health/ready`, demo run, online backup, clean `SIGTERM` shutdown, and restart persistence across container recreation.
 
-## Verbindliche Regeln
-1. **Keine Geheimnisse oder privaten Depotwerte im Repository:** `.local/`, `secrets.json`, `auth.json`, `setup_key.txt`, `*.pat`, `*.sqlite` bleiben strikt ignoriert. Private Stueckzahlen oder Euro-Betraege duerfen niemals in API-Anfragen, LLM-Prompts oder Push-Nachrichten gelangen.
-2. **Keine ungenehmigten Fremdpakete:** `app/` bleibt bei der Python-Standardbibliothek (Pruefung via `./scripts/dev check`).
-3. **Sicherheit & Zuverlaessigkeit:** Externe URLs immer ueber `validate_public_url()` (SSRF-Schutz) pruefen; SSL-Zertifikatspruefung niemals deaktivieren; Gemini 3.8 Flash maximal 1 Retry bei HTTP 503 vor Fallback auf `gemini-3.5-flash-lite`.
-4. **Release-Pfad:** Vor jedem Merge auf `main` muss `./scripts/dev check` gruen sein. Push auf `main` baut, testet und veroeffentlicht das identische Image ueber `.github/workflows/ci-publish.yml` nach GHCR (`:sha-...` und `:stable`).
+## Non-Negotiable Rules
+1. **Never commit secrets or private portfolio values:** `.local/`, `secrets.json`, `auth.json`, `sessions.json`, `setup_key.txt`, `*.pat`, `*.sqlite` remain strictly gitignored. Share counts, Euro amounts, buy-in prices, and IBANs must never enter external API calls, LLM prompts, Pushover alerts, or logs.
+2. **Pure Python stdlib only:** Do not introduce external Python runtime dependencies or external frontend CDNs in `app/` (enforced by `./scripts/dev check`).
+3. **Security & reliability:** Validate external URLs via `validate_public_url()` (SSRF guard); never weaken TLS verification; keep Gemini 3.8 Flash capped at 1 retry on HTTP 503 before falling back to `gemini-3.5-flash-lite`; always delete watched CSV files in `/import` immediately in a `finally:` block.
+4. **Release path:** `./scripts/dev check` must pass before merging/pushing `main`. Tag pushes (`v*`) build, smoke-test, push `:vX.Y.Z`, `:sha-...`, and `:stable` to GHCR, and create the GitHub Release via `.github/workflows/ci-publish.yml`.

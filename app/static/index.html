@@ -1,47 +1,63 @@
 <!DOCTYPE html>
-<html lang="de">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Stonkarr</title>
+  <meta name="theme-color" content="#090d0b" />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <link rel="icon" type="image/png" sizes="512x512" href="/icon.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+  <link rel="manifest" href="/manifest.webmanifest" />
   <script>
     (function () {
       try {
-        var saved = localStorage.getItem("stonkarr_theme");
-        if (saved === "light") document.documentElement.setAttribute("data-theme", "light");
+        if (localStorage.getItem("stonkarr_theme") === "light") {
+          document.documentElement.setAttribute("data-theme", "light");
+        }
+        var lang = localStorage.getItem("stonkarr_lang");
+        if (lang === "de" || lang === "en") {
+          document.documentElement.lang = lang;
+        }
       } catch (e) {}
     })();
   </script>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <!-- Auth Overlay (nur aktiv bei REQUIRE_AUTH=1 z. B. auf Unraid) -->
+  <!-- Auth Overlay (active when REQUIRE_AUTH=1 e.g. on Unraid) -->
   <div id="auth-screen" class="auth-screen hidden">
     <div class="card glass-panel auth-card">
       <div class="auth-head">
-        <div class="eyebrow"><span class="status-dot"></span>&nbsp;&nbsp;Stonkarr Private Access</div>
-        <button id="btn-auth-theme" class="theme-toggle" type="button" aria-label="Farbschema wechseln">Light</button>
+        <div class="auth-brand">
+          <img src="/icon.svg" alt="Stonkarr" class="auth-logo" />
+          <div class="eyebrow"><span class="status-dot"></span>&nbsp;&nbsp;Stonkarr Access</div>
+        </div>
+        <div class="ctrl-group">
+          <button id="btn-auth-lang" class="theme-toggle" type="button" aria-label="Switch language">EN → DE</button>
+          <button id="btn-auth-theme" class="theme-toggle" type="button" aria-label="Toggle color theme">Light</button>
+        </div>
       </div>
-      <h2 id="auth-title">Stonkarr – Anmeldung</h2>
+      <h2 id="auth-title">Stonkarr – Sign In</h2>
       <p id="auth-subtitle" class="muted small"></p>
       <form id="auth-form" class="stack-sm mt-sm">
         <div class="field">
-          <label for="auth-user">Benutzername</label>
+          <label for="auth-user" data-i18n="auth.username">Username</label>
           <input id="auth-user" type="text" required value="admin" autocomplete="username" />
         </div>
         <div class="field">
-          <label for="auth-pass">Passwort</label>
-          <input id="auth-pass" type="password" required autocomplete="current-password" placeholder="Mindestens 8 Zeichen" />
+          <label for="auth-pass" data-i18n="auth.password">Password</label>
+          <input id="auth-pass" type="password" required autocomplete="current-password" data-i18n-placeholder="auth.password_ph" placeholder="At least 8 characters" />
         </div>
         <div class="field hidden" id="auth-setup-key-wrap">
-          <label for="auth-setup-key">Einmal-Einrichtungsschluessel (aus <code>/secrets/setup_key.txt</code>)</label>
-          <input id="auth-setup-key" type="password" autocomplete="off" placeholder="Schluessel aus der lokalen Datei" />
+          <label for="auth-setup-key"><span data-i18n="auth.setup_key">One-time setup key (from</span> <code>/secrets/setup_key.txt</code>)</label>
+          <input id="auth-setup-key" type="password" autocomplete="off" data-i18n-placeholder="auth.setup_key_ph" placeholder="Key from local file" />
         </div>
         <label class="inline-check">
           <input id="auth-remember" type="checkbox" checked />
-          <span>Angemeldet bleiben (90 Tage, auch nach Container-Neustart)</span>
+          <span data-i18n="auth.remember">Stay signed in (90 days, survives container restarts)</span>
         </label>
-        <button id="auth-submit" class="btn btn-primary" type="submit">Anmelden</button>
+        <button id="auth-submit" class="btn btn-primary" type="submit">Sign in</button>
         <p id="auth-error" class="badge badge-error hidden"></p>
       </form>
     </div>
@@ -50,66 +66,71 @@
   <div id="app-shell">
     <header class="topbar">
       <div class="topbar-inner">
-        <div class="brand-wrap">
-          <div class="eyebrow"><span class="status-dot"></span>&nbsp;&nbsp;Self-Hosted Equity Briefing</div>
-          <h1>
-            Stonkarr
-            <span id="env-badge" class="badge badge-ok">v1.2</span>
-          </h1>
-          <p class="subtitle mono" id="scheduler-subtitle">Taegliche aktienbasierte Entscheidungshilfe (5 &amp; 20 Handelstage)</p>
+        <div class="brand-row">
+          <img src="/icon.svg" alt="Stonkarr" class="brand-logo" />
+          <div class="brand-wrap">
+            <div class="eyebrow"><span class="status-dot"></span>&nbsp;&nbsp;<span data-i18n="brand.eyebrow">Self-Hosted Equity Briefing</span></div>
+            <h1>
+              Stonkarr
+              <span id="env-badge" class="badge badge-ok">v1.2</span>
+            </h1>
+            <p class="subtitle mono" id="scheduler-subtitle">Daily equity intelligence (5 &amp; 20 trading days)</p>
+          </div>
         </div>
         <div class="topbar-right">
           <div class="usage-pills" id="header-usage">
-            <span class="pill">Lade…</span>
+            <span class="pill">Loading…</span>
           </div>
-          <button id="btn-theme-toggle" class="theme-toggle" type="button" aria-label="Dark/Light Mode umschalten">Light</button>
+          <div class="ctrl-group">
+            <button id="btn-lang-toggle" class="theme-toggle" type="button" aria-label="Switch language">EN → DE</button>
+            <button id="btn-theme-toggle" class="theme-toggle" type="button" aria-label="Toggle Dark/Light Mode">Light</button>
+          </div>
         </div>
       </div>
       <nav class="tabs" role="tablist">
-        <button class="tab active" data-tab="tab-today" type="button">Heute</button>
-        <button class="tab" data-tab="tab-journal" type="button">Prognosejournal</button>
-        <button class="tab" data-tab="tab-stocks" type="button">Depot &amp; Aktien</button>
-        <button class="tab" data-tab="tab-settings" type="button">Einstellungen &amp; Push</button>
-        <button class="tab" data-tab="tab-ops" type="button">Betrieb &amp; Backups</button>
+        <button class="tab active" data-tab="tab-today" data-i18n="tab.today" type="button">Today</button>
+        <button class="tab" data-tab="tab-journal" data-i18n="tab.journal" type="button">Forecast Journal</button>
+        <button class="tab" data-tab="tab-stocks" data-i18n="tab.stocks" type="button">Portfolio &amp; Stocks</button>
+        <button class="tab" data-tab="tab-settings" data-i18n="tab.settings" type="button">Settings &amp; Push</button>
+        <button class="tab" data-tab="tab-ops" data-i18n="tab.ops" type="button">System &amp; Backups</button>
       </nav>
     </header>
 
     <main class="container">
       <div id="toast" class="toast hidden" role="status"></div>
 
-      <!-- TAB 1: HEUTE -->
+      <!-- TAB 1: TODAY -->
       <section id="tab-today" class="tab-panel active">
         <div class="card hero-bar">
           <div>
-            <div class="eyebrow">Tagesanalyse</div>
-            <h2>Tagesbericht</h2>
-            <p class="muted small" id="today-status-line">
-              Wiederholtes Oeffnen dieser Seite verbraucht keine neuen KI-Aufrufe.
+            <div class="eyebrow" data-i18n="today.eyebrow">Daily Analysis</div>
+            <h2 data-i18n="today.title">Daily Briefing</h2>
+            <p class="muted small" id="today-status-line" data-i18n="today.subtitle">
+              Reopening this page never triggers new AI API calls.
             </p>
           </div>
           <div class="action-group">
-            <button id="btn-run-demo" class="btn btn-secondary" type="button">Demo-Lauf</button>
-            <button id="btn-run-live" class="btn btn-primary" type="button">Live-Lauf jetzt starten</button>
+            <button id="btn-run-demo" class="btn btn-secondary" data-i18n="today.btn_demo" type="button">Demo Run</button>
+            <button id="btn-run-live" class="btn btn-primary" data-i18n="today.btn_live" type="button">Start Live Run</button>
           </div>
         </div>
 
         <div class="layout-two-col">
           <aside class="sidebar">
             <div class="card">
-              <div class="eyebrow">Archiv</div>
-              <h3>Berichtshistorie</h3>
+              <div class="eyebrow" data-i18n="today.archive">Archive</div>
+              <h3 data-i18n="today.history">Report History</h3>
               <div id="runs-list" class="runs-list">
-                <p class="muted small">Noch keine Berichte gespeichert.</p>
+                <p class="muted small" data-i18n="today.no_runs">No reports stored yet.</p>
               </div>
             </div>
           </aside>
 
           <div class="main-col">
             <div id="report-empty" class="card empty-state">
-              <h3>Noch kein Tagesbericht vorhanden</h3>
-              <p class="muted">
-                Starte oben einen <strong>Live-Lauf</strong> (nachdem dein Gemini-Key unter <em>Einstellungen &amp; Push</em>
-                hinterlegt ist) oder teste sofort den <strong>Demo-Lauf</strong>.
+              <h3 data-i18n="today.empty_title">No daily briefing yet</h3>
+              <p class="muted" data-i18n="today.empty_desc">
+                Start a Live Run above (after adding your Gemini API key in Settings &amp; Push) or test immediately with a Demo Run.
               </p>
             </div>
 
@@ -118,26 +139,26 @@
               <div class="grid-2" id="report-highlights"></div>
               <div id="report-validation-box" class="card hidden"></div>
 
-              <h3 class="section-title"><span class="status-dot"></span> Positionen &amp; Watchlist (5 &amp; 20 Handelstage)</h3>
+              <h3 class="section-title"><span class="status-dot"></span> <span data-i18n="today.positions_title">Positions &amp; Watchlist (5 &amp; 20 Trading Days)</span></h3>
               <div id="report-stocks" class="stack"></div>
 
-              <h3 class="section-title">Neue Ideen ausserhalb deiner Liste (max. 3)</h3>
+              <h3 class="section-title" data-i18n="today.ideas_title">New Ideas Outside Your List (max. 3)</h3>
               <div id="report-ideas" class="stack"></div>
 
               <details class="card mt-md">
-                <summary><strong>Eigene Notiz / Bewertung zu diesem Bericht</strong></summary>
+                <summary><strong data-i18n="today.feedback_title">Personal Note / Review for this Report</strong></summary>
                 <form id="feedback-form" class="stack-sm mt-sm">
                   <div class="grid-2-tight">
                     <div class="field">
-                      <label for="fb-verdict">Urteil</label>
+                      <label for="fb-verdict" data-i18n="fb.verdict">Verdict</label>
                       <select id="fb-verdict">
-                        <option value="hilfreich">Hilfreich</option>
-                        <option value="teilweise" selected>Teilweise</option>
-                        <option value="unbrauchbar">Unbrauchbar</option>
+                        <option value="hilfreich" data-i18n="fb.helpful">Helpful</option>
+                        <option value="teilweise" selected data-i18n="fb.partial">Partially helpful</option>
+                        <option value="unbrauchbar" data-i18n="fb.unusable">Not useful</option>
                       </select>
                     </div>
                     <div class="field">
-                      <label for="fb-rating">Note (1–5)</label>
+                      <label for="fb-rating" data-i18n="fb.rating">Rating (1–5)</label>
                       <select id="fb-rating">
                         <option value="5">5 / 5</option>
                         <option value="4" selected>4 / 5</option>
@@ -148,28 +169,28 @@
                     </div>
                   </div>
                   <div class="checkbox-grid">
-                    <label class="inline-check"><input type="checkbox" id="fb-sources" checked /> Quellen relevant</label>
-                    <label class="inline-check"><input type="checkbox" id="fb-horizons" checked /> 5T &amp; 20T sauber getrennt</label>
-                    <label class="inline-check"><input type="checkbox" id="fb-magnitude" checked /> Groessenordnung realistisch</label>
-                    <label class="inline-check"><input type="checkbox" id="fb-nohallu" checked /> Keine Halluzinationen</label>
+                    <label class="inline-check"><input type="checkbox" id="fb-sources" checked /> <span data-i18n="fb.sources">Sources relevant</span></label>
+                    <label class="inline-check"><input type="checkbox" id="fb-horizons" checked /> <span data-i18n="fb.horizons">5D &amp; 20D clearly separated</span></label>
+                    <label class="inline-check"><input type="checkbox" id="fb-magnitude" checked /> <span data-i18n="fb.magnitude">Magnitude realistic</span></label>
+                    <label class="inline-check"><input type="checkbox" id="fb-nohallu" checked /> <span data-i18n="fb.nohallu">No hallucinations</span></label>
                   </div>
                   <div class="field">
-                    <label for="fb-notes">Notiz</label>
+                    <label for="fb-notes" data-i18n="fb.notes">Notes</label>
                     <textarea id="fb-notes" rows="2"></textarea>
                   </div>
                   <div class="form-actions">
-                    <button class="btn btn-secondary btn-sm" type="submit">Bewertung speichern</button>
+                    <button class="btn btn-secondary btn-sm" data-i18n="fb.save" type="submit">Save review</button>
                     <span id="fb-saved-hint" class="muted small mono"></span>
                   </div>
                 </form>
               </details>
 
               <details class="card">
-                <summary><strong>Transparenz:</strong> Roh-Belegpaket, Quellenstatus &amp; Prompt-Vorschau</summary>
+                <summary><strong data-i18n="today.transparency">Transparency:</strong> <span data-i18n="today.transparency_sub">Raw evidence packet, source status &amp; prompt preview</span></summary>
                 <div id="report-diagnostics" class="mt-sm"></div>
-                <h4>Uebergebene Belege</h4>
+                <h4 data-i18n="today.passed_evidence">Passed Evidence</h4>
                 <div id="report-evidence-list" class="table-scroll"></div>
-                <h4>Prompt-Vorschau (gekuerzt, 0 private Depotdaten)</h4>
+                <h4 data-i18n="today.prompt_preview">Prompt Preview (truncated, 0 private portfolio values)</h4>
                 <pre id="report-prompt-preview" class="code-box"></pre>
               </details>
             </div>
@@ -177,51 +198,49 @@
         </div>
       </section>
 
-      <!-- TAB 2: PROGNOSEJOURNAL -->
+      <!-- TAB 2: FORECAST JOURNAL -->
       <section id="tab-journal" class="tab-panel">
         <div class="card hero-bar">
           <div>
-            <div class="eyebrow">Track Record</div>
-            <h2>Unveraenderliches Prognosejournal</h2>
-            <p class="muted small">
-              Jeder Bericht archiviert 5T- und 20T-Einschaetzungen vorab. Nach 5 bzw. 20 Handelstagen wird die echte
-              Kursentwicklung automatisch nachgetragen.
+            <div class="eyebrow" data-i18n="journal.eyebrow">Track Record</div>
+            <h2 data-i18n="journal.title">Immutable Forecast Journal</h2>
+            <p class="muted small" data-i18n="journal.subtitle">
+              Every briefing archives 5D and 20D directional calls upfront. Real price performance is evaluated automatically after 5 and 20 trading days.
             </p>
           </div>
           <div class="action-group">
-            <button id="btn-eval-forecasts" class="btn btn-secondary" type="button">Faellige Prognosen jetzt auswerten</button>
+            <button id="btn-eval-forecasts" class="btn btn-secondary" data-i18n="journal.btn_eval" type="button">Evaluate due forecasts now</button>
           </div>
         </div>
 
         <div class="grid-2" id="journal-stats-cards"></div>
 
         <div class="card">
-          <h3>Archivierte Prognosen</h3>
+          <h3 data-i18n="journal.table_title">Archived Forecasts</h3>
           <div id="journal-table-wrap" class="table-scroll"></div>
         </div>
       </section>
 
-      <!-- TAB 3: DEPOT & AKTIEN -->
+      <!-- TAB 3: PORTFOLIO & STOCKS -->
       <section id="tab-stocks" class="tab-panel">
         <div class="grid-2">
           <div class="card" id="stocks-budget-card"></div>
 
           <!-- Trade Republic Auto-Import Card -->
           <div class="card">
-            <div class="eyebrow">Automatischer CSV-Import</div>
-            <h3>Trade Republic Watch-Ordner (<code>/import</code>)</h3>
+            <div class="eyebrow" data-i18n="import.eyebrow">Automatic CSV Import</div>
+            <h3><span data-i18n="import.title">Trade Republic Watch Folder</span> (<code>/import</code>)</h3>
             <p class="muted small">
-              Lege deinen offiziellen Trade-Republic Transaktionsexport in den gemappten Ordner <code id="import-dir-path">/import</code>.
-              Stonkarr importiert automatisch alle gehaltenen Aktien, deaktiviert verkaufte Titel, <strong>verwirft alle Euro-/Stueckwerte</strong> und
-              <strong>loescht die CSV sofort wieder</strong>.
+              <span data-i18n="import.desc1">Drop your official Trade Republic transaction CSV into</span> <code id="import-dir-path">/import</code>.
+              <span data-i18n="import.desc2">Stonkarr imports held stocks, disables sold positions, auto-enriches all metadata, discards all Euro/share amounts and immediately deletes the CSV file.</span>
             </p>
             <div class="import-box mt-sm">
               <div class="action-group">
-                <button id="btn-scan-import" class="btn btn-secondary btn-sm" type="button">Ordner jetzt pruefen</button>
-                <label class="btn btn-primary btn-sm" for="tr-csv-file">CSV direkt hochladen</label>
+                <button id="btn-scan-import" class="btn btn-secondary btn-sm" data-i18n="import.btn_scan" type="button">Scan folder now</button>
+                <label class="btn btn-primary btn-sm" for="tr-csv-file" data-i18n="import.btn_upload">Upload CSV directly</label>
                 <input id="tr-csv-file" type="file" accept=".csv,text/csv" class="hidden" />
               </div>
-              <span class="muted small mono" id="import-status-badge">Watcher aktiv (10 s)</span>
+              <span class="muted small mono" id="import-status-badge">Watcher active (10 s)</span>
             </div>
             <div id="import-history-wrap" class="mt-sm"></div>
           </div>
@@ -230,65 +249,65 @@
         <div class="card">
           <div class="hero-bar">
             <div>
-              <div class="eyebrow">Positionen</div>
-              <h3>Deine Aktien (Symbol &amp; Name reichen – Rest wird automatisch ermittelt)</h3>
-              <p class="muted small">Keine Stueckzahlen oder Geldbetraege noetig. Boersen-IDs, SEC-CIK und News-Suche laufen automatisch.</p>
+              <div class="eyebrow" data-i18n="stocks.eyebrow">Positions</div>
+              <h3 data-i18n="stocks.title">Your Stocks (Symbol &amp; Name are enough – rest auto-resolved)</h3>
+              <p class="muted small" data-i18n="stocks.subtitle">No share counts or monetary amounts required. Exchange tickers, SEC CIK and news queries are resolved automatically.</p>
             </div>
             <div class="action-group">
-              <button id="btn-enrich-all" class="btn btn-secondary btn-sm" type="button">Alle automatisch ergaenzen</button>
+              <button id="btn-enrich-all" class="btn btn-secondary btn-sm" data-i18n="stocks.btn_enrich" type="button">Auto-enrich all</button>
             </div>
           </div>
           <div id="stocks-table-wrap" class="table-scroll"></div>
 
           <details id="stock-editor-details" class="mt-md" open>
-            <summary><strong id="stock-form-title">+ Neue Aktie hinzufuegen (nur Symbol &amp; Name noetig)</strong></summary>
+            <summary><strong id="stock-form-title">+ Add stock (only Symbol &amp; Name needed)</strong></summary>
             <form id="stock-form" class="stack-sm mt-sm">
               <input type="hidden" id="st-edit-id" value="" />
               <div class="grid-2-tight">
                 <div class="field">
-                  <label for="st-symbol">Symbol *</label>
-                  <input id="st-symbol" type="text" required placeholder="z. B. SONY, RHM, TUI1, NVDA" />
+                  <label for="st-symbol" data-i18n="stocks.f_symbol">Symbol *</label>
+                  <input id="st-symbol" type="text" required placeholder="e.g. SONY, RHM, TUI1, NVDA" />
                 </div>
                 <div class="field">
-                  <label for="st-name">Unternehmensname *</label>
-                  <input id="st-name" type="text" required placeholder="z. B. Sony, TUI, Rheinmetall" />
+                  <label for="st-name" data-i18n="stocks.f_name">Company name *</label>
+                  <input id="st-name" type="text" required placeholder="e.g. Sony, TUI, Rheinmetall" />
                 </div>
               </div>
               <label class="inline-check">
                 <input id="st-holding" type="checkbox" checked />
-                Bestehende Depot-Position (sonst Watchlist-Kandidat)
+                <span data-i18n="stocks.f_holding">Current portfolio holding (otherwise watchlist candidate)</span>
               </label>
 
               <details id="stock-advanced-details" class="mt-sm">
-                <summary class="muted small"><strong>Erweiterte Felder (optional – werden automatisch ermittelt)</strong></summary>
+                <summary class="muted small"><strong data-i18n="stocks.advanced">Advanced fields (optional – auto-resolved)</strong></summary>
                 <div class="stack-sm mt-sm">
                   <div class="grid-3">
                     <div class="field">
-                      <label for="st-market">Markt</label>
+                      <label for="st-market" data-i18n="stocks.f_market">Market</label>
                       <select id="st-market">
-                        <option value="">Automatisch erkennen</option>
+                        <option value="" data-i18n="stocks.f_market_auto">Auto-detect</option>
                         <option value="DE">DE (Xetra/Frankfurt -&gt; EODHD)</option>
                         <option value="US">US (NYSE/Nasdaq -&gt; Alpaca)</option>
                         <option value="EU">EU / Global (EODHD)</option>
                       </select>
                     </div>
                     <div class="field">
-                      <label for="st-alpaca">Alpaca-Symbol (US / US-ADR)</label>
-                      <input id="st-alpaca" type="text" placeholder="automatisch" />
+                      <label for="st-alpaca" data-i18n="stocks.f_alpaca">Alpaca symbol (US / US-ADR)</label>
+                      <input id="st-alpaca" type="text" placeholder="auto" />
                     </div>
                     <div class="field">
-                      <label for="st-eodhd">EODHD-Symbol</label>
-                      <input id="st-eodhd" type="text" placeholder="automatisch" />
+                      <label for="st-eodhd" data-i18n="stocks.f_eodhd">EODHD symbol</label>
+                      <input id="st-eodhd" type="text" placeholder="auto" />
                     </div>
                   </div>
                   <div class="grid-3">
                     <div class="field">
-                      <label for="st-gdelt">News-Suchbegriff</label>
-                      <input id="st-gdelt" type="text" placeholder="automatisch aus Name" />
+                      <label for="st-gdelt" data-i18n="stocks.f_query">News search query</label>
+                      <input id="st-gdelt" type="text" placeholder="auto from name" />
                     </div>
                     <div class="field">
                       <label for="st-cik">SEC CIK (US &amp; ADRs)</label>
-                      <input id="st-cik" type="text" placeholder="automatisch" />
+                      <input id="st-cik" type="text" placeholder="auto" />
                     </div>
                     <div class="field">
                       <label for="st-isin">ISIN</label>
@@ -297,29 +316,29 @@
                   </div>
                   <div class="grid-3">
                     <div class="field">
-                      <label for="st-sector">Sektor / Thema</label>
+                      <label for="st-sector" data-i18n="stocks.f_sector">Sector / Theme</label>
                       <input id="st-sector" type="text" placeholder="optional" />
                     </div>
                     <div class="field">
-                      <label for="st-ir">IR-RSS-Feed URL</label>
+                      <label for="st-ir" data-i18n="stocks.f_ir">IR RSS feed URL</label>
                       <input id="st-ir" type="text" placeholder="optional (https://…)" />
                     </div>
                     <div class="field">
-                      <label for="st-earnings">Naechste Quartalszahlen</label>
-                      <input id="st-earnings" type="text" placeholder="DD-MM-YYYY oder YYYY-MM-DD" />
+                      <label for="st-earnings" data-i18n="stocks.f_earnings">Next earnings date</label>
+                      <input id="st-earnings" type="text" placeholder="DD-MM-YYYY or YYYY-MM-DD" />
                     </div>
                   </div>
                   <div class="grid-3">
                     <div class="field">
-                      <label for="st-mcap">Marktkapitalisierung</label>
+                      <label for="st-mcap" data-i18n="stocks.f_mcap">Market cap</label>
                       <input id="st-mcap" type="text" placeholder="optional" />
                     </div>
                     <div class="field">
-                      <label for="st-rev">Jahresumsatz</label>
+                      <label for="st-rev" data-i18n="stocks.f_rev">Annual revenue</label>
                       <input id="st-rev" type="text" placeholder="optional" />
                     </div>
                     <div class="field">
-                      <label for="st-summary">Kerngeschaeft</label>
+                      <label for="st-summary" data-i18n="stocks.f_summary">Core business</label>
                       <input id="st-summary" type="text" placeholder="optional" />
                     </div>
                   </div>
@@ -327,36 +346,36 @@
               </details>
 
               <div class="form-actions">
-                <button id="st-submit-btn" class="btn btn-primary" type="submit">Aktie speichern (Rest automatisch)</button>
-                <button id="st-cancel-btn" class="btn btn-secondary hidden" type="button">Abbrechen</button>
+                <button id="st-submit-btn" class="btn btn-primary" type="submit">Save stock (auto-resolve rest)</button>
+                <button id="st-cancel-btn" class="btn btn-secondary hidden" data-i18n="common.cancel" type="button">Cancel</button>
               </div>
             </form>
           </details>
         </div>
 
         <div class="card">
-          <h3>Allgemeine RSS- &amp; Branchenquellen</h3>
+          <h3 data-i18n="sources.title">General RSS &amp; Industry Sources</h3>
           <div id="sources-table-wrap" class="table-scroll"></div>
           <form id="source-form" class="inline-form mt-md">
-            <input id="src-name" type="text" required placeholder="Quellenname (z. B. ESuT)" />
+            <input id="src-name" type="text" required data-i18n-placeholder="sources.name_ph" placeholder="Source name (e.g. Reuters)" />
             <input id="src-url" type="text" required placeholder="https://…/feed/" />
             <select id="src-lang">
-              <option value="de">DE</option>
               <option value="en">EN</option>
+              <option value="de">DE</option>
             </select>
-            <button class="btn btn-secondary" type="submit">+ RSS-Quelle</button>
+            <button class="btn btn-secondary" data-i18n="sources.btn_add" type="submit">+ RSS Source</button>
           </form>
         </div>
       </section>
 
-      <!-- TAB 4: EINSTELLUNGEN & PUSH -->
+      <!-- TAB 4: SETTINGS & PUSH -->
       <section id="tab-settings" class="tab-panel">
         <div class="grid-2">
           <!-- API Keys & Pushover Tokens -->
           <div class="card">
-            <div class="eyebrow">Geheimnisse (0600)</div>
-            <h3>API-Schluessel &amp; Pushover (<code>/secrets/secrets.json</code>)</h3>
-            <p class="muted small">Leer lassen behaelt den gespeicherten Wert. Nie im Klartext im Browser oder Git.</p>
+            <div class="eyebrow" data-i18n="secrets.eyebrow">Secrets (0600)</div>
+            <h3><span data-i18n="secrets.title">API Keys &amp; Pushover</span> (<code>/secrets/secrets.json</code>)</h3>
+            <p class="muted small" data-i18n="secrets.subtitle">Leave blank to keep stored values. Never exposed in plaintext to browser or Git.</p>
             <form id="secrets-form" class="stack-sm mt-sm">
               <div class="field">
                 <label for="sec-gemini">Gemini API Key <span id="status-gemini_api_key" class="badge"></span></label>
@@ -376,43 +395,43 @@
               </div>
               <hr class="divider" />
               <div class="field">
-                <label for="sec-pushover-token">Pushover App API-Token <span id="status-pushover_api_token" class="badge"></span></label>
+                <label for="sec-pushover-token">Pushover App API Token <span id="status-pushover_api_token" class="badge"></span></label>
                 <input id="sec-pushover-token" type="password" autocomplete="off" placeholder="a…" />
               </div>
               <div class="field">
-                <label for="sec-pushover-user">Pushover User-Key <span id="status-pushover_user_key" class="badge"></span></label>
+                <label for="sec-pushover-user">Pushover User Key <span id="status-pushover_user_key" class="badge"></span></label>
                 <input id="sec-pushover-user" type="password" autocomplete="off" placeholder="u…" />
               </div>
               <div class="form-actions">
-                <button class="btn btn-primary" type="submit">Schluessel speichern</button>
+                <button class="btn btn-primary" data-i18n="secrets.btn_save" type="submit">Save keys</button>
               </div>
             </form>
           </div>
 
-          <!-- Zeitplan, KI, Pushover & CSV-Import -->
+          <!-- Schedule, AI, Pushover & CSV Import -->
           <div class="card">
-            <div class="eyebrow">Konfiguration (24h-Zeit)</div>
-            <h3>Zeitplan, KI-Modell, Pushover &amp; Import</h3>
+            <div class="eyebrow" data-i18n="settings.eyebrow">Configuration (24h Time)</div>
+            <h3 data-i18n="settings.title">Schedule, AI Model, Pushover &amp; Import</h3>
             <form id="settings-form" class="stack-sm mt-sm">
               <label class="inline-check">
                 <input id="set-sched-enabled" type="checkbox" checked />
-                <strong>Automatischen taeglichen Boersentags-Lauf aktivieren</strong>
+                <strong data-i18n="settings.sched_enabled">Enable automatic daily trading-day briefing</strong>
               </label>
               <div class="grid-3">
                 <div class="field">
-                  <label for="set-preset">Handelsfenster</label>
+                  <label for="set-preset" data-i18n="settings.preset">Trading window</label>
                   <select id="set-preset">
-                    <option value="europe_close">Europa (Xetra, 17:15)</option>
-                    <option value="us_close">USA (NYSE, 15:45 NY)</option>
-                    <option value="custom">Eigene Zeit</option>
+                    <option value="europe_close" data-i18n="settings.preset_eu">Europe (Xetra, 17:15)</option>
+                    <option value="us_close" data-i18n="settings.preset_us">USA (NYSE, 15:45 NY)</option>
+                    <option value="custom" data-i18n="settings.preset_custom">Custom time</option>
                   </select>
                 </div>
                 <div class="field">
-                  <label for="set-tz">Zeitzone</label>
+                  <label for="set-tz" data-i18n="settings.tz">Timezone</label>
                   <input id="set-tz" type="text" value="Europe/Berlin" />
                 </div>
                 <div class="field">
-                  <label for="set-time">Uhrzeit (24h HH:MM)</label>
+                  <label for="set-time" data-i18n="settings.time">Time (24h HH:MM)</label>
                   <input id="set-time" type="text" inputmode="numeric" pattern="([01][0-9]|2[0-3]):[0-5][0-9]" value="17:15" placeholder="17:15" />
                 </div>
               </div>
@@ -420,11 +439,11 @@
               <hr class="divider" />
               <div class="grid-2-tight">
                 <div class="field">
-                  <label for="set-model">Gemini Hauptmodell</label>
+                  <label for="set-model" data-i18n="settings.model">Primary Gemini model</label>
                   <input id="set-model" type="text" value="gemini-3.8-flash" />
                 </div>
                 <div class="field">
-                  <label for="set-fallback-model">Fallback-Modell (bei HTTP 503)</label>
+                  <label for="set-fallback-model" data-i18n="settings.fallback">Fallback model (on HTTP 503)</label>
                   <input id="set-fallback-model" type="text" value="gemini-3.5-flash-lite" />
                 </div>
               </div>
@@ -438,11 +457,11 @@
                   </select>
                 </div>
                 <div class="field">
-                  <label for="set-gemini-cap">Gemini Limit/Tag</label>
+                  <label for="set-gemini-cap" data-i18n="settings.gemini_cap">Gemini cap/day</label>
                   <input id="set-gemini-cap" type="number" min="1" max="50" value="8" />
                 </div>
                 <div class="field">
-                  <label for="set-eodhd-cap">EODHD Limit/Tag</label>
+                  <label for="set-eodhd-cap" data-i18n="settings.eodhd_cap">EODHD cap/day</label>
                   <input id="set-eodhd-cap" type="number" min="1" max="100" value="20" />
                 </div>
               </div>
@@ -450,81 +469,81 @@
               <hr class="divider" />
               <label class="inline-check">
                 <input id="set-notify-enabled" type="checkbox" />
-                <strong>Pushover nach automatischem Tageslauf aktivieren</strong>
+                <strong data-i18n="settings.push_enabled">Send Pushover alert after automatic daily run</strong>
               </label>
               <div class="field">
-                <label for="set-notify-mode">Zustellmodus</label>
+                <label for="set-notify-mode" data-i18n="settings.notify_mode">Delivery mode</label>
                 <select id="set-notify-mode">
-                  <option value="daily_digest">Nach jedem Lauf (Kaufen/Verkaufen hervorgehoben, ohne Halten-Headline)</option>
-                  <option value="actionable_only">Nur bei sofortigem Handlungsbedarf (Kaufen oder Verkaufen)</option>
+                  <option value="daily_digest" data-i18n="settings.mode_all">After every run (Buy/Sell highlighted, no Hold headline)</option>
+                  <option value="actionable_only" data-i18n="settings.mode_action">Only when immediate action is needed (Buy or Sell)</option>
                 </select>
               </div>
               <div class="grid-2-tight">
                 <div class="field">
-                  <label for="set-pushover-device">Pushover Geraet (optional)</label>
-                  <input id="set-pushover-device" type="text" placeholder="leer = alle Geraete" />
+                  <label for="set-pushover-device" data-i18n="settings.po_device">Pushover device (optional)</label>
+                  <input id="set-pushover-device" type="text" data-i18n-placeholder="settings.po_device_ph" placeholder="empty = all devices" />
                 </div>
                 <div class="field">
-                  <label for="set-pushover-priority">Standard-Prioritaet</label>
+                  <label for="set-pushover-priority" data-i18n="settings.po_prio">Default priority</label>
                   <select id="set-pushover-priority">
-                    <option value="-1">Leise (-1)</option>
-                    <option value="0" selected>Normal (0)</option>
-                    <option value="1">Hoch (1)</option>
+                    <option value="-1" data-i18n="settings.prio_low">Quiet (-1)</option>
+                    <option value="0" selected data-i18n="settings.prio_normal">Normal (0)</option>
+                    <option value="1" data-i18n="settings.prio_high">High (1)</option>
                   </select>
                 </div>
               </div>
               <label class="inline-check">
                 <input id="set-pushover-high-action" type="checkbox" checked />
-                <span>Bei Kaufen/Verkaufen automatisch hohe Prioritaet (1) verwenden</span>
+                <span data-i18n="settings.po_high_action">Automatically use high priority (1) on Buy/Sell alerts</span>
               </label>
               <div class="field">
-                <label for="set-external-base-url">Web-UI-Adresse fuer klickbaren Link zum Lauf</label>
-                <input id="set-external-base-url" type="text" placeholder="z. B. http://192.168.178.50:8088 (leer = automatisch erkannt)" />
+                <label for="set-external-base-url" data-i18n="settings.base_url">Web UI URL for clickable run link</label>
+                <input id="set-external-base-url" type="text" placeholder="e.g. http://192.168.178.50:8088 (blank = auto-detected)" />
               </div>
 
               <hr class="divider" />
               <label class="inline-check">
                 <input id="set-tr-import-enabled" type="checkbox" checked />
-                <strong>Trade-Republic Watch-Ordner (<code>/import</code>) automatisch ueberwachen</strong>
+                <strong><span data-i18n="settings.tr_enabled">Automatically watch Trade Republic folder</span> (<code>/import</code>)</strong>
               </label>
               <div class="grid-2-tight">
                 <label class="inline-check">
                   <input id="set-tr-disable-sold" type="checkbox" checked />
-                  <span>Komplett verkaufte Titel deaktivieren</span>
+                  <span data-i18n="settings.tr_disable_sold">Disable completely sold positions</span>
                 </label>
                 <label class="inline-check">
                   <input id="set-tr-include-funds" type="checkbox" />
-                  <span>Auch ETFs / Fonds (FUND) importieren</span>
+                  <span data-i18n="settings.tr_include_funds">Also import ETFs / Funds (FUND)</span>
                 </label>
               </div>
 
               <div class="form-actions">
-                <button class="btn btn-primary" type="submit">Einstellungen speichern</button>
-                <button id="btn-test-notify" class="btn btn-secondary" type="button">Pushover-Test senden</button>
+                <button class="btn btn-primary" data-i18n="settings.btn_save" type="submit">Save settings</button>
+                <button id="btn-test-notify" class="btn btn-secondary" data-i18n="settings.btn_test_push" type="button">Send Pushover test</button>
               </div>
             </form>
           </div>
         </div>
 
         <div class="card">
-          <h3>Zustellprotokoll (Outbox)</h3>
+          <h3 data-i18n="outbox.title">Delivery Log (Outbox)</h3>
           <div id="outbox-table-wrap" class="table-scroll"></div>
         </div>
       </section>
 
-      <!-- TAB 5: BETRIEB & BACKUPS -->
+      <!-- TAB 5: SYSTEM & BACKUPS -->
       <section id="tab-ops" class="tab-panel">
         <div class="grid-2" id="ops-status-cards"></div>
 
         <div class="card">
           <div class="hero-bar">
             <div>
-              <div class="eyebrow">Health Check</div>
-              <h3>Anbieter-Gesundheit pruefen</h3>
-              <p class="muted small">Prueft Live-Verbindung zu FX, Google News RSS, SEC EDGAR, RSS/IR, Alpaca, EODHD und Gemini.</p>
+              <div class="eyebrow" data-i18n="ops.health_eyebrow">Health Check</div>
+              <h3 data-i18n="ops.health_title">Check Provider Health</h3>
+              <p class="muted small" data-i18n="ops.health_desc">Checks live connectivity to FX, Google News RSS, SEC EDGAR, RSS/IR, Alpaca, EODHD and Gemini.</p>
             </div>
             <div class="action-group">
-              <button id="btn-check-providers" class="btn btn-primary btn-sm" type="button">Alle Anbieter pruefen</button>
+              <button id="btn-check-providers" class="btn btn-primary btn-sm" data-i18n="ops.btn_check" type="button">Check all providers</button>
             </div>
           </div>
           <div id="ops-providers-table" class="table-scroll"></div>
@@ -533,12 +552,12 @@
         <div class="card">
           <div class="hero-bar">
             <div>
-              <div class="eyebrow">Persistenz</div>
-              <h3>Automatische SQLite Online-Backups (<code>/data/backups/</code>)</h3>
-              <p class="muted small">Vor jedem Schema-Update und einmal taeglich wird automatisch ein WAL-sicheres Backup erstellt (Rotation: 14 Dateien).</p>
+              <div class="eyebrow" data-i18n="ops.backups_eyebrow">Persistence</div>
+              <h3><span data-i18n="ops.backups_title">Automatic SQLite Online Backups</span> (<code>/data/backups/</code>)</h3>
+              <p class="muted small" data-i18n="ops.backups_desc">A WAL-safe backup is automatically created before every schema migration and once daily (rotation: 14 files).</p>
             </div>
             <div class="action-group">
-              <button id="btn-create-backup" class="btn btn-secondary btn-sm" type="button">Backup jetzt erstellen</button>
+              <button id="btn-create-backup" class="btn btn-secondary btn-sm" data-i18n="ops.btn_backup" type="button">Create backup now</button>
             </div>
           </div>
           <div id="backups-table-wrap" class="table-scroll"></div>

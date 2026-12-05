@@ -1,31 +1,31 @@
-# Third-Party Notices & Lizenz-Uebersicht
+# Third-Party Notices & Licensing
 
-## Eigener Code
-Dieser Repository-Code (`app/`, `deploy/`, `scripts/`, `tests/`, `docs/`) steht unter der **MIT-Lizenz** (siehe [LICENSE](LICENSE)).
+## Original Code
+All original source code, icons, templates, and documentation in this repository (`app/`, `deploy/`, `scripts/`, `tests/`, `docs/`) are licensed under the **MIT License** (see [LICENSE](LICENSE)).
 
-## Laufzeit-Abhaengigkeiten (Python)
-Die Anwendung nutzt ausschliesslich die **Python-Standardbibliothek** (keine externen PyPI-Pakete und keine externen Frontend-CDNs/Fonts).
+## Runtime Dependencies (Python)
+Stonkarr uses exclusively the **Python Standard Library** (zero external PyPI packages and zero external frontend CDNs or remote web fonts).
 
 - **Python 3.12 Standard Library**
-  - Lizenz: Python Software Foundation License Version 2 (`PSF-2.0`)
-  - Quelle: https://docs.python.org/3/license.html
+  - License: Python Software Foundation License Version 2 (`PSF-2.0`)
+  - Source: https://docs.python.org/3/license.html
 
-## Container-Basisimage (`deploy/Dockerfile`)
-Das OCI-Image basiert auf dem offiziellen Debian-basierten Python-Image:
+## Container Base Image (`deploy/Dockerfile`)
+The OCI container image is based on the official Debian-based Python slim image:
 
 - **`python:3.12-slim`** (Debian Bookworm)
-  - Enthaelt das Debian-Basissystem sowie die im `Dockerfile` explizit installierten Systempakete:
-    - **`tzdata`** (IANA Time Zone Database – Public Domain)
-    - **`ca-certificates`** (Mozilla Root Certificates – MPL-2.0 / GPL-2.0-or-later, unveraendert als Systempaket ueber `apt-get` installiert)
-  - Die vollstaendigen Debian-Urheberrechtshinweise liegen im Container wie ueblich unter `/usr/share/doc/*/copyright`.
+  - Includes the Debian base system plus two explicitly installed system packages:
+    - **`tzdata`** (IANA Time Zone Database — Public Domain)
+    - **`ca-certificates`** (Mozilla Root Certificates — MPL-2.0 / GPL-2.0-or-later, installed unmodified via `apt-get`)
+  - Complete Debian copyright notices remain available inside the container at `/usr/share/doc/*/copyright`.
 
-## Externe Dienste & Datenanbieter (nicht im Code enthalten)
-Die folgenden Plattformen und APIs werden nicht mit diesem Repository ausgeliefert, sondern optional vom Betreiber selbst ueber eigene Konten bzw. API-Schluessel konfiguriert:
+## External Services & Data Providers (Not Bundled)
+The following services are not distributed with this repository; operators optionally configure them using their own accounts and API keys:
 
 - GitHub / GitHub Container Registry (GHCR)
 - Unraid OS / Docker Engine
 - Google Gemini API (`generativelanguage.googleapis.com`)
 - Alpaca Market Data API (`data.alpaca.markets`)
 - EODHD API (`eodhd.com`)
-- Frankfurter FX API (`api.frankfurter.dev`), Europaeische Zentralbank (`ecb.europa.eu`), SEC EDGAR (`data.sec.gov`, `www.sec.gov`), EU TED (`api.ted.europa.eu`), Google News RSS (`news.google.com`), GDELT (`api.gdeltproject.org`), oeffentliche Medien-/IR-RSS-Feeds
-- Optionale Push-Zustellung: Pushover API (`api.pushover.net`)
+- Frankfurter FX API (`api.frankfurter.dev`), European Central Bank (`ecb.europa.eu`), SEC EDGAR (`data.sec.gov`, `www.sec.gov`), EU TED (`api.ted.europa.eu`), Google News RSS (`news.google.com`), GDELT (`api.gdeltproject.org`), public media/IR RSS feeds
+- Optional push delivery: Pushover API (`api.pushover.net`)

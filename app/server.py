@@ -23,7 +23,7 @@ from .http_utils import UnsafeUrlError, validate_public_url
 from .llm import analyze_with_gemini, simulate_demo_analysis
 from .notifications import dispatch_report_notifications
 from .providers import calculate_eodhd_budget_projection, run_provider_health_checks
-from .resolver import resolve_stock_metadata
+from .resolver import enrich_all_stocks, resolve_stock_metadata
 from .scheduler import DailyScheduler, evaluate_due_forecasts
 from .scoring import validate_and_score_report
 from .secrets_store import SecretsStore
@@ -112,6 +112,8 @@ class AppContext:
                 evidence_packet = build_live_evidence_packet(self.db, self.secrets)
             else:
                 evidence_packet = build_demo_evidence_packet(self.db)
+
+            evidence_packet["language"] = str(settings.get("ui_language", "en")).lower()
 
             leaks = assert_no_private_leak(evidence_packet, self.secrets)
             if leaks:
@@ -279,14 +281,19 @@ def make_handler(ctx: AppContext):
                 return
 
             if path == "/api/v1/auth/status":
-                self._send_json(ctx.auth.status(self.headers.get("Cookie", "")))
+                status_payload = dict(ctx.auth.status(self.headers.get("Cookie", "")))
+                status_payload["ui_language"] = str(ctx.db.get_settings().get("ui_language", "en")).lower()
+                self._send_json(status_payload)
                 return
 
             if path in ("/", "/index.html"):
                 self._send_file(STATIC_DIR / "index.html")
                 return
-            if path in ("/styles.css", "/app.js"):
+            if path in ("/styles.css", "/app.js", "/icon.svg", "/icon.png", "/apple-touch-icon.png", "/manifest.webmanifest"):
                 self._send_file(STATIC_DIR / path.lstrip("/"))
+                return
+            if path == "/favicon.ico":
+                self._send_file(STATIC_DIR / "icon.png")
                 return
 
             if not self._check_auth(write=False):
@@ -406,11 +413,16 @@ def make_handler(ctx: AppContext):
                     return
 
                 if path == "/api/v1/settings":
+                    body = dict(body)
+                    if "ui_language" in body:
+                        lang = str(body.get("ui_language", "en")).strip().lower()
+                        if lang not in ("en", "de"):
+                            raise ValueError("ui_language must be 'en' or 'de'.")
+                        body["ui_language"] = lang
                     ext_url = str(body.get("external_base_url", "")).strip().rstrip("/")
                     if "external_base_url" in body:
                         if ext_url:
                             validate_public_url(ext_url, allow_private=True)
-                        body = dict(body)
                         body["external_base_url"] = ext_url
                     updated = ctx.db.update_settings(body)
                     self._send_json({"settings": updated, "scheduler": ctx.scheduler.status()})
@@ -439,19 +451,7 @@ def make_handler(ctx: AppContext):
                     return
 
                 if path == "/api/v1/stocks/enrich-all":
-                    settings = ctx.db.get_settings()
-                    ua = str(settings.get("sec_user_agent") or "")
-                    updated_stocks = []
-                    for st in ctx.db.list_stocks():
-                        enriched = resolve_stock_metadata(
-                            st,
-                            secrets=ctx.secrets,
-                            allow_network=not ctx.demo_mode,
-                            force_refresh=True,
-                            user_agent=ua,
-                        )
-                        enriched.pop("_resolution_source", None)
-                        updated_stocks.append(ctx.db.update_stock(int(st["id"]), enriched))
+                    updated_stocks = enrich_all_stocks(ctx.db, ctx.secrets, allow_network=not ctx.demo_mode)
                     self._send_json({"updated_count": len(updated_stocks), "stocks": updated_stocks})
                     return
 

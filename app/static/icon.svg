@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="bgGlow" cx="68%" cy="28%" r="68%">
+      <stop offset="0%" stop-color="#00ed0c" stop-opacity="0.26"/>
+      <stop offset="48%" stop-color="#0f2315" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#090d0b" stop-opacity="1"/>
+    </radialGradient>
+    <linearGradient id="glassRim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#6df578" stop-opacity="0.45"/>
+      <stop offset="50%" stop-color="#b0cdb6" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#00ed0c" stop-opacity="0.32"/>
+    </linearGradient>
+    <linearGradient id="signalLine" x1="15%" y1="80%" x2="88%" y2="18%">
+      <stop offset="0%" stop-color="#1fd647"/>
+      <stop offset="55%" stop-color="#00ed0c"/>
+      <stop offset="100%" stop-color="#7cff86"/>
+    </linearGradient>
+    <linearGradient id="barGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#6df578" stop-opacity="0.46"/>
+      <stop offset="100%" stop-color="#00ed0c" stop-opacity="0.08"/>
+    </linearGradient>
+    <linearGradient id="areaGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#00ed0c" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#00ed0c" stop-opacity="0.0"/>
+    </linearGradient>
+    <filter id="neonGlow" x="-100%" y="-100%" width="300%" height="300%">
+      <feGaussianBlur stdDeviation="10" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- Base Obsidian Rounded Container -->
+  <rect width="512" height="512" rx="112" fill="#090d0b"/>
+  <rect width="512" height="512" rx="112" fill="url(#bgGlow)"/>
+  <rect x="8" y="8" width="496" height="496" rx="104" fill="none" stroke="url(#glassRim)" stroke-width="5"/>
+
+  <!-- Subtle Terminal Grid -->
+  <g stroke="#b0cdb6" stroke-opacity="0.08" stroke-width="2">
+    <line x1="76" y1="156" x2="436" y2="156"/>
+    <line x1="76" y1="256" x2="436" y2="256"/>
+    <line x1="76" y1="356" x2="436" y2="356"/>
+    <line x1="168" y1="88" x2="168" y2="416"/>
+    <line x1="264" y1="88" x2="264" y2="416"/>
+    <line x1="360" y1="88" x2="360" y2="416"/>
+  </g>
+
+  <!-- Subtle Area Glow under Trend -->
+  <path d="M96 364 L188 286 L256 322 L396 140 L396 408 L96 408 Z" fill="url(#areaGrad)"/>
+
+  <!-- Three Geometric Market Bars -->
+  <rect x="108" y="316" width="52" height="92" rx="14" fill="url(#barGrad)" stroke="#6df578" stroke-opacity="0.35" stroke-width="3"/>
+  <rect x="206" y="256" width="52" height="152" rx="14" fill="url(#barGrad)" stroke="#6df578" stroke-opacity="0.40" stroke-width="3"/>
+  <rect x="304" y="196" width="52" height="212" rx="14" fill="url(#barGrad)" stroke="#6df578" stroke-opacity="0.48" stroke-width="3"/>
+
+  <!-- Bold Signal-Green Bullish Arrow -->
+  <g filter="url(#neonGlow)">
+    <path d="M96 356 L192 272 L258 310 L398 134" fill="none" stroke="url(#signalLine)" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M316 130 L408 124 L398 216" fill="none" stroke="url(#signalLine)" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+
+  <!-- Glowing Status LED Node at Peak -->
+  <circle cx="406" cy="126" r="18" fill="#e9ffeb" filter="url(#neonGlow)"/>
+  <circle cx="96" cy="356" r="13" fill="#6df578"/>
+</svg>
