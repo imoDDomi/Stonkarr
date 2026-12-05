@@ -191,21 +191,50 @@ def _call_gemini(
     attempts = 0
     backoff_seconds = (2.5, 5.5)
     resp = None
+    last_net_err = ""
+    timed_out = False
     for attempt in range(max_503_retries + 1):
         attempts = attempt + 1
-        resp = fetch_url(url, method="POST", headers=headers, json_body=payload, timeout=timeout)
-        total_latency_ms += resp.elapsed_ms
+        started = time.monotonic()
+        try:
+            resp = fetch_url(url, method="POST", headers=headers, json_body=payload, timeout=timeout)
+            total_latency_ms += resp.elapsed_ms
+        except Exception as exc:
+            elapsed = int((time.monotonic() - started) * 1000)
+            total_latency_ms += elapsed
+            err_msg = str(exc)
+            timed_out = isinstance(exc, TimeoutError) or "timed out" in err_msg.lower()
+            last_net_err = err_msg
+            resp = None
+            print(f"[llm] {model} network/timeout error after {elapsed} ms (attempt {attempts}): {err_msg}", flush=True)
+            # Bei Timeout nicht blind auf demselben langsamen Modell erneut warten -> direkt Fallback ermoeglichen
+            break
         if resp.status == 503 and attempt < max_503_retries:
+            print(f"[llm] {model} returned HTTP 503 (attempt {attempts}) – retrying once...", flush=True)
             time.sleep(backoff_seconds[min(attempt, len(backoff_seconds) - 1)])
             continue
         break
 
-    assert resp is not None
+    if resp is None:
+        return {
+            "ok": False,
+            "http_status": 0,
+            "timed_out": timed_out,
+            "attempts": attempts,
+            "model_used": model,
+            "latency_ms": total_latency_ms,
+            "error": f"{'Timeout' if timed_out else 'Netzwerkfehler'} nach {round(total_latency_ms / 1000.0, 1)}s auf {model}: {last_net_err}",
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "thinking_tokens": 0,
+        }
+
     if resp.status != 200:
         err_preview = resp.text()[:350]
         return {
             "ok": False,
             "http_status": resp.status,
+            "timed_out": False,
             "attempts": attempts,
             "model_used": model,
             "latency_ms": total_latency_ms,
@@ -246,16 +275,16 @@ def _call_gemini(
     }
 
 
-def ping_gemini_model(api_key: str, *, model: str = "gemini-3.8-flash", thinking_level: str = "HIGH") -> Dict[str, Any]:
+def ping_gemini_model(api_key: str, *, model: str = "gemini-3.8-flash", thinking_level: str = "LOW") -> Dict[str, Any]:
     return _call_gemini(
         api_key,
         model=model,
-        thinking_level=thinking_level,
-        system_instruction="Antworte strikt im vorgegebenen JSON-Schema auf Deutsch.",
-        user_text="Gib status='ok', schema_ok=true und eine kurze region_note zurueck.",
+        thinking_level="LOW",
+        system_instruction="Reply strictly in the given JSON schema.",
+        user_text="Return status='ok', schema_ok=true and a short region_note.",
         response_schema=PING_SCHEMA,
-        timeout=35.0,
-        max_503_retries=1,
+        timeout=25.0,
+        max_503_retries=0,
     )
 
 
@@ -327,6 +356,7 @@ def analyze_with_gemini(
             "Write all free-text analysis in clear English while strictly adhering to the JSON schema enums."
         )
     prompt = build_analysis_prompt(evidence_packet)
+    print(f"[llm] Calling primary model {model} (thinking={thinking_level}, prompt={len(prompt)} chars)...", flush=True)
     result = _call_gemini(
         api_key,
         model=model,
@@ -334,12 +364,23 @@ def analyze_with_gemini(
         system_instruction=system_instruction,
         user_text=prompt,
         response_schema=ANALYSIS_RESPONSE_SCHEMA,
-        timeout=95.0,
+        timeout=85.0,
         max_503_retries=1,
     )
 
     fb = (fallback_model or "").strip()
-    if not result.get("ok") and result.get("http_status") == 503 and fb and fb != model:
+    should_fallback = (
+        not result.get("ok")
+        and bool(fb)
+        and fb != model
+        and (
+            result.get("http_status") in (500, 502, 503, 504, 429, 0)
+            or bool(result.get("timed_out"))
+        )
+    )
+    if should_fallback:
+        reason_tag = "Timeout" if result.get("timed_out") else f"HTTP {result.get('http_status', '?')}"
+        print(f"[llm] Primary {model} failed ({reason_tag}) -> falling back to {fb}...", flush=True)
         fb_res = _call_gemini(
             api_key,
             model=fb,
@@ -352,7 +393,7 @@ def analyze_with_gemini(
         )
         fb_res["latency_ms"] = int(result.get("latency_ms", 0)) + int(fb_res.get("latency_ms", 0))
         if fb_res.get("ok"):
-            fb_res["model_used"] = f"{fb} (Fallback nach 503 auf {model})"
+            fb_res["model_used"] = f"{fb} (Fallback nach {reason_tag} auf {model})"
             fb_res["fallback_used"] = True
             result = fb_res
         else:

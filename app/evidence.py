@@ -17,6 +17,7 @@ from .providers import (
     fetch_google_news_rss,
     fetch_rss_feed,
     fetch_sec_filings,
+    is_eodhd_cached,
 )
 from .secrets_store import SecretsStore
 from .storage import AppDatabase, utc_now_iso
@@ -269,7 +270,7 @@ def build_live_evidence_packet(db: AppDatabase, secrets: SecretsStore) -> Dict[s
             else:
                 stock_price = {"status": "error", "reason": p.get("error", "Alpaca Fehler")}
         elif st.get("eodhd_symbol") and e_key:
-            if eodhd_used < eodhd_cap:
+            if is_eodhd_cached(st["eodhd_symbol"], days=35) or eodhd_used < eodhd_cap:
                 p = fetch_eodhd_eod(st["eodhd_symbol"], e_key, days=35)
                 u = int(p.get("units_used", 0))
                 if u:

@@ -9,6 +9,8 @@ import re
 import signal
 import sys
 import threading
+import time
+import traceback
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -109,7 +111,16 @@ class AppContext:
                         f"Lokales Gemini-Tageslimit erreicht ({used_req}/{cap} Anfragen). "
                         "Keine weitere Anfrage gesendet (T14)."
                     )
+                t0 = time.monotonic()
+                print(f"[run] Collecting live market data & news (trigger={trigger_source})...", flush=True)
                 evidence_packet = build_live_evidence_packet(self.db, self.secrets)
+                print(
+                    f"[run] Evidence collected in {int((time.monotonic() - t0) * 1000)} ms "
+                    f"({len(evidence_packet.get('stocks', []))} stocks, "
+                    f"{evidence_packet.get('diagnostics', {}).get('total_evidence', 0)} items, "
+                    f"{len(evidence_packet.get('diagnostics', {}).get('failed_sources', []))} failed sources)",
+                    flush=True,
+                )
             else:
                 evidence_packet = build_demo_evidence_packet(self.db)
 
@@ -587,7 +598,9 @@ def make_handler(ctx: AppContext):
             except RuntimeError as exc:
                 self._send_json({"error": str(exc)}, HTTPStatus.CONFLICT)
             except Exception as exc:
-                self._send_json({"error": f"Interner Fehler: {exc}"}, HTTPStatus.INTERNAL_SERVER_ERROR)
+                redacted_tb = ctx.secrets.redact_text(traceback.format_exc())
+                print(f"[app] ERROR on {self.command} {path}: {ctx.secrets.redact_text(str(exc))}\n{redacted_tb}", flush=True)
+                self._send_json({"error": f"Interner Fehler: {ctx.secrets.redact_text(str(exc))}"}, HTTPStatus.INTERNAL_SERVER_ERROR)
 
         def do_PUT(self) -> None:  # noqa: N802
             path = urlparse(self.path).path
@@ -623,7 +636,9 @@ def make_handler(ctx: AppContext):
             except (ValueError, UnsafeUrlError) as exc:
                 self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
             except Exception as exc:
-                self._send_json({"error": f"Interner Fehler: {exc}"}, HTTPStatus.INTERNAL_SERVER_ERROR)
+                redacted_tb = ctx.secrets.redact_text(traceback.format_exc())
+                print(f"[app] ERROR on {self.command} {path}: {ctx.secrets.redact_text(str(exc))}\n{redacted_tb}", flush=True)
+                self._send_json({"error": f"Interner Fehler: {ctx.secrets.redact_text(str(exc))}"}, HTTPStatus.INTERNAL_SERVER_ERROR)
 
         def do_DELETE(self) -> None:  # noqa: N802
             path = urlparse(self.path).path

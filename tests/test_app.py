@@ -27,9 +27,13 @@ from app.llm import analyze_with_gemini, simulate_demo_analysis
 from app.notifications import dispatch_report_notifications, format_daily_digest, send_pushover
 from app.providers import (
     calculate_eodhd_budget_projection,
+    clear_eodhd_cache,
+    fetch_eodhd_eod,
+    is_eodhd_cached,
     parse_ecb_xml,
     parse_google_news_rss,
     parse_rss_or_atom,
+    run_provider_health_checks,
 )
 from app.resolver import resolve_stock_metadata
 from app.scheduler import (
@@ -175,9 +179,94 @@ class TestResolverAndEvidence(unittest.TestCase):
         drh = resolve_stock_metadata({"symbol": "DRH", "name": "DroneShield"}, allow_network=False)
         self.assertEqual(drh["eodhd_symbol"], "DRO.AU")
 
+        # Fiserv wechselte am 11.11.2025 von NYSE FI zurueck zu Nasdaq FISV
+        fisv_old = resolve_stock_metadata(
+            {"symbol": "FI", "name": "Fiserv", "isin": "US3377381088", "alpaca_symbol": "FI", "eodhd_symbol": "FI.US"},
+            allow_network=False,
+            force_refresh=True,
+        )
+        self.assertEqual(fisv_old["alpaca_symbol"], "FISV")
+        self.assertEqual(fisv_old["eodhd_symbol"], "FISV.US")
+        self.assertEqual(fisv_old["sec_cik"], "0000798354")
+
+        fisv_tr = resolve_stock_metadata({"symbol": "US3377381088", "name": "Fiserv"}, allow_network=False)
+        self.assertEqual(fisv_tr["symbol"], "FISV")
+        self.assertEqual(fisv_tr["alpaca_symbol"], "FISV")
+
         unknown = resolve_stock_metadata({"symbol": "ACME", "name": "Acme Robotics AG"}, allow_network=False)
         self.assertEqual(unknown["symbol"], "ACME")
         self.assertTrue(unknown["gdelt_query"])
+
+    def test_eodhd_same_day_cache_and_alpaca_spy_fallback(self) -> None:
+        clear_eodhd_cache()
+        calls: list[str] = []
+        sample_rows = [
+            {"date": "2026-12-03", "close": 510.0, "adjusted_close": 510.0},
+            {"date": "2026-12-04", "close": 525.5, "adjusted_close": 525.5},
+        ]
+
+        def fake_fetch(url: str, **kwargs):
+            calls.append(url)
+            return HttpResponse(
+                url=url,
+                status=200,
+                body=json.dumps(sample_rows).encode("utf-8"),
+                content_type="application/json",
+                elapsed_ms=42,
+            )
+
+        with mock.patch("app.providers.fetch_url", side_effect=fake_fetch):
+            first = fetch_eodhd_eod("RHM.XETRA", "demo-key", days=35)
+            self.assertTrue(first["ok"])
+            self.assertEqual(first["units_used"], 1)
+            self.assertFalse(first["cached"])
+            self.assertTrue(is_eodhd_cached("RHM.XETRA", days=35))
+            self.assertTrue(is_eodhd_cached("RHM.XETRA", days=10))
+
+            second = fetch_eodhd_eod("RHM.XETRA", "demo-key", days=35)
+            self.assertTrue(second["ok"])
+            self.assertEqual(second["units_used"], 0)
+            self.assertTrue(second["cached"])
+            self.assertEqual(second["metrics"]["latest_close"], 525.5)
+            self.assertEqual(len(calls), 1)
+        clear_eodhd_cache()
+
+        # Alpaca Health-Check: wenn erstes Portfolio-Symbol (z. B. veraltetes FI) keine Balken liefert,
+        # prueft Stonkarr SPY und meldet sauber 'warn' statt irrefuehrend 'error'.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            db = AppDatabase(db_path=root / "app.sqlite", backups_dir=root / "backups", legacy_spike_db=None)
+            secrets = SecretsStore(path=root / "secrets.json")
+            secrets.save_updates({"alpaca_api_key": "PKTEST", "alpaca_api_secret": "SKTEST"})
+            for s in db.list_stocks():
+                db.delete_stock(int(s["id"]))
+            db.upsert_stock(
+                {
+                    "symbol": "FI",
+                    "name": "Fiserv",
+                    "market": "US",
+                    "currency": "USD",
+                    "alpaca_symbol": "FI",
+                    "eodhd_symbol": "FI.US",
+                    "enabled": True,
+                }
+            )
+
+            def fake_alpaca(sym: str, key: str, sec: str, days: int = 45):
+                if sym == "FI":
+                    return {"ok": False, "error": "Keine Balken erhalten.", "latency_ms": 120}
+                return {
+                    "ok": True,
+                    "latency_ms": 95,
+                    "metrics": {"latest_close": 605.25, "latest_date": "2026-12-04"},
+                }
+
+            with mock.patch("app.providers.fetch_alpaca_bars", side_effect=fake_alpaca):
+                checks = run_provider_health_checks(db, secrets, only_provider="alpaca_basic", simulate=False)
+            self.assertEqual(len(checks), 1)
+            self.assertEqual(checks[0]["status"], "warn")
+            self.assertIn("SPY", checks[0]["summary"])
+            self.assertIn("FI", checks[0]["summary"])
 
     def test_deduplication_t08(self) -> None:
         raw = [
@@ -275,6 +364,47 @@ class TestLLMRetryAndScoring(unittest.TestCase):
         fallback_calls = [u for u in calls if "gemini-3.5-flash-lite" in u]
         self.assertEqual(len(primary_calls), 2)
         self.assertEqual(len(fallback_calls), 1)
+
+    def test_gemini_timeout_triggers_clean_fallback_instead_of_crash(self) -> None:
+        calls = []
+
+        def fake_fetch(url, **kwargs):
+            calls.append(url)
+            if "gemini-3.8-flash" in url:
+                raise TimeoutError("The read operation timed out")
+            body = json.dumps(
+                {
+                    "candidates": [
+                        {
+                            "finishReason": "STOP",
+                            "content": {
+                                "parts": [
+                                    {
+                                        "text": json.dumps(
+                                            {"macro_summary": "OK", "stock_analyses": [], "new_ideas": []}
+                                        )
+                                    }
+                                ]
+                            },
+                        }
+                    ],
+                    "usageMetadata": {"promptTokenCount": 50, "candidatesTokenCount": 20, "thoughtsTokenCount": 5},
+                }
+            ).encode("utf-8")
+            return HttpResponse(url=url, status=200, body=body, content_type="application/json", elapsed_ms=25)
+
+        with mock.patch("app.llm.fetch_url", side_effect=fake_fetch):
+            res = analyze_with_gemini(
+                "FAKE_KEY",
+                {"generated_at": "2026-12-05T15:00:00Z", "macro": {}, "stocks": [], "evidence": []},
+                model="gemini-3.8-flash",
+                fallback_model="gemini-3.5-flash-lite",
+            )
+        self.assertTrue(res["ok"])
+        self.assertTrue(res.get("fallback_used"))
+        self.assertIn("Timeout", res["model_used"])
+        self.assertEqual(len([u for u in calls if "gemini-3.8-flash" in u]), 1)
+        self.assertEqual(len([u for u in calls if "gemini-3.5-flash-lite" in u]), 1)
 
     def test_scoring_rules_t04_t07_t10_t26_t27(self) -> None:
         packet = {

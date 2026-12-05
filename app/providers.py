@@ -21,6 +21,26 @@ _GDELT_LOCK = threading.Lock()
 _GDELT_LAST_CALL_MONO = 0.0
 _GDELT_MIN_INTERVAL_SEC = 5.4
 
+_EODHD_CACHE_LOCK = threading.Lock()
+_EODHD_DAILY_CACHE: Dict[Tuple[str, str], Dict[str, Any]] = {}
+
+
+def clear_eodhd_cache() -> None:
+    """Leert den tagesaktuellen In-Memory-Cache fuer EODHD-Schlusskurse."""
+    with _EODHD_CACHE_LOCK:
+        _EODHD_DAILY_CACHE.clear()
+
+
+def is_eodhd_cached(symbol: str, days: int = 35) -> bool:
+    """Prueft, ob fuer das Symbol heute (UTC) bereits ein EODHD-Schlusskurs im Cache liegt."""
+    sym_key = (symbol or "").strip().upper()
+    if not sym_key:
+        return False
+    today_utc = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
+    with _EODHD_CACHE_LOCK:
+        entry = _EODHD_DAILY_CACHE.get((sym_key, today_utc))
+        return bool(entry and int(entry.get("days", 0)) >= int(days))
+
 
 def _strip_ns(tag: str) -> str:
     return tag.split("}", 1)[1] if "}" in tag else tag
@@ -536,6 +556,18 @@ def fetch_alpaca_bars(symbol: str, api_key: str, api_secret: str, days: int = 45
 def fetch_eodhd_eod(symbol: str, api_key: str, days: int = 45) -> Dict[str, Any]:
     if not api_key:
         return {"ok": False, "skipped": True, "error": "EODHD-Schluessel nicht hinterlegt.", "latency_ms": 0, "units_used": 0}
+    sym_key = (symbol or "").strip().upper()
+    today_utc = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
+    with _EODHD_CACHE_LOCK:
+        cached_entry = _EODHD_DAILY_CACHE.get((sym_key, today_utc))
+        if cached_entry and int(cached_entry.get("days", 0)) >= int(days):
+            cached_res = dict(cached_entry["result"])
+            cached_res["metrics"] = dict(cached_res.get("metrics") or {})
+            cached_res["units_used"] = 0
+            cached_res["latency_ms"] = 0
+            cached_res["cached"] = True
+            return cached_res
+
     start_date = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)).strftime("%Y-%m-%d")
     params = urllib.parse.urlencode({"api_token": api_key, "fmt": "json", "from": start_date})
     url = f"https://eodhd.com/api/eod/{urllib.parse.quote(symbol)}?{params}"
@@ -548,15 +580,26 @@ def fetch_eodhd_eod(symbol: str, api_key: str, days: int = 45) -> Dict[str, Any]
             return {"ok": False, "error": "Leere Antwort von EODHD.", "latency_ms": resp.elapsed_ms, "units_used": 1}
         closes = [float(r.get("adjusted_close", r.get("close", 0.0))) for r in rows if r.get("close") is not None]
         dates = [str(r.get("date", "")) for r in rows]
-        return {
+        result = {
             "ok": bool(closes),
             "provider": "eodhd_free",
             "feed": "EOD (Tagesende)",
             "symbol": symbol,
             "latency_ms": resp.elapsed_ms,
             "units_used": 1,
+            "cached": False,
             "metrics": compute_price_metrics(closes, dates),
         }
+        if result["ok"] and sym_key:
+            with _EODHD_CACHE_LOCK:
+                stale_keys = [k for k in _EODHD_DAILY_CACHE if k[1] != today_utc]
+                for k in stale_keys:
+                    _EODHD_DAILY_CACHE.pop(k, None)
+                _EODHD_DAILY_CACHE[(sym_key, today_utc)] = {
+                    "days": int(days),
+                    "result": {**result, "metrics": dict(result["metrics"])},
+                }
+        return result
     except Exception as exc:
         return {"ok": False, "error": str(exc), "latency_ms": 0, "units_used": 0}
 
@@ -659,19 +702,38 @@ def run_provider_health_checks(
 
     if _want("alpaca_basic"):
         a_key, a_sec = secrets.get("alpaca_api_key"), secrets.get("alpaca_api_secret")
-        sample = next((s for s in stocks if s.get("alpaca_symbol")), {"alpaca_symbol": "NVDA"})
+        sample = next((s for s in stocks if s.get("alpaca_symbol")), {"alpaca_symbol": "SPY"})
+        test_sym = str(sample.get("alpaca_symbol") or "SPY").strip().upper()
         if simulate:
             res = db.save_provider_check(provider="alpaca_basic", category="market_data", status="ok", mode="demo", latency_ms=150, units_used=0, summary="Demo: Alpaca SIP OK.", details={})
         elif not a_key or not a_sec:
             res = db.save_provider_check(provider="alpaca_basic", category="market_data", status="skipped", mode="live", latency_ms=0, units_used=0, summary="Alpaca Keys nicht hinterlegt.", details={})
         else:
-            alp = fetch_alpaca_bars(sample["alpaca_symbol"], a_key, a_sec, days=35)
-            db.record_usage("alpaca", units=1, requests=1)
+            alp = fetch_alpaca_bars(test_sym, a_key, a_sec, days=35)
+            units = 1
+            status = "ok" if alp.get("ok") else "error"
             m = alp.get("metrics") or {}
+            summary = (
+                f"Alpaca SIP OK ({test_sym}): {m.get('latest_close')} USD ({m.get('latest_date')})"
+                if alp.get("ok")
+                else f"Alpaca Fehler ({test_sym}): {alp.get('error')}"
+            )
+            if not alp.get("ok") and test_sym != "SPY":
+                fb = fetch_alpaca_bars("SPY", a_key, a_sec, days=35)
+                units += 1
+                if fb.get("ok"):
+                    fm = fb.get("metrics") or {}
+                    status = "warn"
+                    summary = (
+                        f"Alpaca API OK (SPY: {fm.get('latest_close')} USD), aber Symbol {test_sym} lieferte keine Balken "
+                        f"— ggf. 'Alle automatisch ergaenzen' ausfuehren."
+                    )
+                    alp = {**fb, "failed_sample_symbol": test_sym, "failed_sample_error": alp.get("error", "")}
+            db.record_usage("alpaca", units=units, requests=units)
             res = db.save_provider_check(
-                provider="alpaca_basic", category="market_data", status="ok" if alp.get("ok") else "error", mode="live",
-                latency_ms=int(alp.get("latency_ms", 0)), units_used=1,
-                summary=f"Alpaca SIP OK ({sample['alpaca_symbol']}): {m.get('latest_close')} USD ({m.get('latest_date')})" if alp.get("ok") else f"Alpaca Fehler: {alp.get('error')}",
+                provider="alpaca_basic", category="market_data", status=status, mode="live",
+                latency_ms=int(alp.get("latency_ms", 0)), units_used=units,
+                summary=summary,
                 details=alp,
             )
         results.append(res)
@@ -682,23 +744,25 @@ def run_provider_health_checks(
         used = int(usage.get("eodhd", {}).get("units_used", 0))
         proj = calculate_eodhd_budget_projection(stocks, daily_cap=cap)
         sample = next((s for s in stocks if not s.get("alpaca_symbol") and s.get("eodhd_symbol")), {"eodhd_symbol": "RHM.XETRA"})
+        sample_sym = str(sample.get("eodhd_symbol") or "RHM.XETRA").strip()
         if simulate:
             res = db.save_provider_check(provider="eodhd_free", category="market_data", status="ok", mode="demo", latency_ms=200, units_used=0, summary=f"Demo: EODHD Budget {proj['estimated_units_eod_only_with_3_ideas']}/{cap}.", details={"projection": proj})
         elif not e_key:
             res = db.save_provider_check(provider="eodhd_free", category="market_data", status="skipped", mode="live", latency_ms=0, units_used=0, summary=f"Kein EODHD-Key hinterlegt (Plan: {proj['estimated_units_eod_only_with_3_ideas']}/{cap} Einheiten).", details={"projection": proj})
-        elif used >= cap:
+        elif used >= cap and not is_eodhd_cached(sample_sym, days=35):
             res = db.save_provider_check(provider="eodhd_free", category="market_data", status="warn", mode="live", latency_ms=0, units_used=0, summary=f"EODHD Tageslimit erreicht ({used}/{cap}).", details={"projection": proj})
         else:
-            eod = fetch_eodhd_eod(sample["eodhd_symbol"], e_key, days=35)
+            eod = fetch_eodhd_eod(sample_sym, e_key, days=35)
             u = int(eod.get("units_used", 0))
             if u:
                 db.record_usage("eodhd", units=u, requests=1)
             m = eod.get("metrics") or {}
+            cache_tag = ", Tages-Cache (0 Einheiten)" if eod.get("cached") else ""
             res = db.save_provider_check(
                 provider="eodhd_free", category="market_data", status="ok" if eod.get("ok") else "error", mode="live",
                 latency_ms=int(eod.get("latency_ms", 0)), units_used=u,
-                summary=f"EODHD OK ({sample['eodhd_symbol']}): {m.get('latest_close')} ({m.get('latest_date')})" if eod.get("ok") else f"EODHD Fehler: {eod.get('error')}",
-                details={"projection": proj},
+                summary=f"EODHD OK ({sample_sym}{cache_tag}): {m.get('latest_close')} ({m.get('latest_date')})" if eod.get("ok") else f"EODHD Fehler ({sample_sym}): {eod.get('error')}",
+                details={"projection": proj, "cached": bool(eod.get("cached"))},
             )
         results.append(res)
 
@@ -713,14 +777,31 @@ def run_provider_health_checks(
         elif not g_key:
             res = db.save_provider_check(provider="gemini_api", category="llm", status="skipped", mode="live", latency_ms=0, units_used=0, summary="Kein Gemini-API-Key hinterlegt.", details={})
         else:
-            ping = ping_gemini_model(g_key, model=model, thinking_level=thinking)
+            ping = ping_gemini_model(g_key, model=model, thinking_level="LOW")
+            fb_model = str(settings.get("gemini_fallback_model", "gemini-3.5-flash-lite")).strip()
+            used_model = model
+            if not ping.get("ok") and fb_model and fb_model != model:
+                fb_ping = ping_gemini_model(g_key, model=fb_model, thinking_level="LOW")
+                if fb_ping.get("ok"):
+                    ping = {
+                        **fb_ping,
+                        "latency_ms": int(ping.get("latency_ms", 0)) + int(fb_ping.get("latency_ms", 0)),
+                        "fallback_note": f"{model} -> Fallback {fb_model} OK",
+                    }
+                    used_model = fb_model
             db.record_usage("gemini", units=1, requests=1, input_tokens=int(ping.get("input_tokens", 0)), output_tokens=int(ping.get("output_tokens", 0)), thinking_tokens=int(ping.get("thinking_tokens", 0)))
             res = db.save_provider_check(
                 provider="gemini_api", category="llm", status="ok" if ping.get("ok") else "error", mode="live",
                 latency_ms=int(ping.get("latency_ms", 0)), units_used=1,
-                summary=f"{model} OK in {ping['latency_ms']} ms." if ping.get("ok") else f"Gemini Fehler: {' '.join(str(ping.get('error', '')).split())[:180]}",
-                details={"model": model},
+                summary=(
+                    f"{ping.get('fallback_note') or (used_model + ' OK')} in {ping['latency_ms']} ms."
+                    if ping.get("ok")
+                    else f"Gemini Fehler: {' '.join(str(ping.get('error', '')).split())[:180]}"
+                ),
+                details={"model": used_model},
             )
         results.append(res)
 
+    for r in results:
+        print(f"[check] {r['provider']}: {r['status']} ({r['latency_ms']} ms) - {r['summary']}", flush=True)
     return results

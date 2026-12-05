@@ -87,7 +87,7 @@ if not stdlib:
         "http", "io", "ipaddress", "itertools", "json", "logging", "math",
         "mimetypes", "os", "pathlib", "re", "secrets", "shutil", "signal", "socket",
         "sqlite3", "ssl", "statistics", "sys", "tempfile", "threading", "time",
-        "typing", "urllib", "xml", "zoneinfo",
+        "traceback", "typing", "urllib", "xml", "zoneinfo",
     }
 
 bad_imports = []

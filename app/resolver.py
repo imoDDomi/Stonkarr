@@ -25,8 +25,9 @@ LEGAL_SUFFIX_RE = re.compile(
 KNOWN_STOCK_MAPPINGS: Dict[str, Dict[str, str]] = {
     "SON1": {"market": "US", "currency": "USD", "alpaca_symbol": "SONY", "eodhd_symbol": "SONY.US", "sec_cik": "0000313838", "sector": "Technologie / Gaming", "gdelt_query": "Sony"},
     "SONY": {"market": "US", "currency": "USD", "alpaca_symbol": "SONY", "eodhd_symbol": "SONY.US", "sec_cik": "0000313838", "sector": "Technologie / Gaming", "gdelt_query": "Sony"},
-    "FIV": {"market": "US", "currency": "USD", "alpaca_symbol": "FI", "eodhd_symbol": "FI.US", "sec_cik": "0000798354", "sector": "FinTech / Zahlungsverkehr", "gdelt_query": "Fiserv"},
-    "FI": {"market": "US", "currency": "USD", "alpaca_symbol": "FI", "eodhd_symbol": "FI.US", "sec_cik": "0000798354", "sector": "FinTech / Zahlungsverkehr", "gdelt_query": "Fiserv"},
+    "FIV": {"market": "US", "currency": "USD", "alpaca_symbol": "FISV", "eodhd_symbol": "FISV.US", "sec_cik": "0000798354", "sector": "FinTech / Zahlungsverkehr", "gdelt_query": "Fiserv"},
+    "FI": {"market": "US", "currency": "USD", "alpaca_symbol": "FISV", "eodhd_symbol": "FISV.US", "sec_cik": "0000798354", "sector": "FinTech / Zahlungsverkehr", "gdelt_query": "Fiserv"},
+    "FISV": {"market": "US", "currency": "USD", "alpaca_symbol": "FISV", "eodhd_symbol": "FISV.US", "sec_cik": "0000798354", "sector": "FinTech / Zahlungsverkehr", "gdelt_query": "Fiserv"},
     "MIGA": {"market": "US", "currency": "USD", "alpaca_symbol": "MSTR", "eodhd_symbol": "MSTR.US", "sec_cik": "0001050446", "sector": "Software / Bitcoin", "gdelt_query": "MicroStrategy"},
     "MSTR": {"market": "US", "currency": "USD", "alpaca_symbol": "MSTR", "eodhd_symbol": "MSTR.US", "sec_cik": "0001050446", "sector": "Software / Bitcoin", "gdelt_query": "MicroStrategy"},
     "NOV": {"market": "US", "currency": "USD", "alpaca_symbol": "NVO", "eodhd_symbol": "NVO.US", "sec_cik": "0000353278", "sector": "Pharma", "gdelt_query": '"Novo Nordisk"'},
@@ -68,7 +69,7 @@ KNOWN_STOCK_MAPPINGS: Dict[str, Dict[str, str]] = {
 KNOWN_ISIN_TO_KEY: Dict[str, str] = {
     "JP3435000009": "SONY",
     "US8356993076": "SONY",
-    "US3377381088": "FI",
+    "US3377381088": "FISV",
     "US5949724083": "MSTR",
     "DK0062498333": "NVO",
     "US6701002056": "NVO",
@@ -102,7 +103,7 @@ KNOWN_ISIN_TO_KEY: Dict[str, str] = {
 
 KNOWN_NAME_TO_KEY: Dict[str, str] = {
     "sony": "SONY",
-    "fiserv": "FI",
+    "fiserv": "FISV",
     "microstrategy": "MSTR",
     "micro strategy": "MSTR",
     "strategy": "MSTR",
