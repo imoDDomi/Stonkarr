@@ -3,7 +3,7 @@
 Diese Anleitung richtet **Stonkarr** so ein, dass du dich im Alltag um **nichts** kuemmern musst:
 - **Updates:** Jeder Push/Merge auf `main` baut und testet automatisch ein neues Docker-Image auf GitHub (`ghcr.io/<dein-name>/stonkarr:stable`). Unraid zieht das getestete Update nachts automatisch.
 - **Daten & Backups:** Alle Daten liegen auf dem Unraid-Cache unter `/mnt/user/appdata/stonkarr/` und sichern sich vor jedem Datenbank-Update sowie einmal taeglich automatisch selbst.
-- **Tagesbericht aufs Handy:** Einmal pro Boersentag um 07:30 Uhr (anpassbar) laeuft die Analyse automatisch und schickt dir eine kurze Zusammenfassung per **Telegram** oder **ntfy**.
+- **Tagesbericht aufs Handy:** Einmal pro Boersentag (Standard `17:15` Uhr, anpassbar) laeuft die Analyse automatisch und schickt dir eine kurze **Pushover**-Meldung mit klickbarem Link direkt auf den Bericht.
 
 ---
 
@@ -116,17 +116,13 @@ chown -R 99:100 /mnt/user/appdata/stonkarr
 
 ---
 
-## Schritt 6: Handy-Benachrichtigung einrichten (Telegram oder ntfy)
+## Schritt 6: Handy-Benachrichtigung einrichten (Pushover)
 
-### Option A: Telegram (empfohlen, kostenlos, sofort einsatzbereit)
-1. Oeffne Telegram, suche `@BotFather` und sende `/newbot`. Vergib einen Namen (z. B. `Mein Stonkarr Bot`) -> du erhaeltst den **Bot-Token**.
-2. Sende deinem neuen Bot eine beliebige Nachricht (z. B. `Hallo`).
-3. Oeffne im Browser `https://api.telegram.org/bot<DEIN_BOT_TOKEN>/getUpdates` und lies deine numerische `chat.id` ab.
-4. Trage **Bot-Token** und **Chat-ID** im Tab **Einstellungen & Push** ein, hake **Telegram aktivieren** an -> Speichern -> **Test-Push senden**.
-
-### Option B: ntfy (ohne Konto moeglich oder selbst gehostet auf Unraid)
-1. Installiere die kostenlose **ntfy**-App (iOS/Android) und abonniere ein schwer erratbares Topic, z. B. `stonkarr-domi-9f4k2x` auf `https://ntfy.sh` (oder deine eigene lokale ntfy-Instanz auf Unraid – dafuer den Haken *"Lokale/private Ziele fuer ntfy/Webhook erlauben"* setzen).
-2. Trage im Tab **Einstellungen & Push** als **ntfy-URL** `https://ntfy.sh` (oder deine lokale URL) und als **ntfy-Topic** `stonkarr-domi-9f4k2x` ein, hake **ntfy aktivieren** an -> Speichern -> **Test-Push senden**.
+1. Melde dich auf [pushover.net](https://pushover.net/) an und kopiere deinen **User Key** (rechts oben im Dashboard).
+2. Erstelle unter **Your Applications -> Create an Application/API Token** eine App (z. B. `Stonkarr`) und kopiere den **API Token/Key**.
+3. Trage **Pushover App API-Token** und **Pushover User-Key** im Tab **Einstellungen & Push** (linke Karte) ein -> **Schluessel speichern**.
+4. Aktiviere rechts **Pushover nach automatischem Tageslauf aktivieren**, pruefe optional die **Web-UI-Adresse fuer klickbaren Link zum Lauf** (z. B. `http://<UNRAID-IP>:8088`, wird sonst automatisch aus dem Browser uebernommen) -> **Einstellungen speichern** -> **Pushover-Test senden**.
+5. In der Pushover-Nachricht erscheinen dringende **KAUF-** und **VERKAUF-Signale** sofort im Titel und ganz oben im Text (fuer reines *Halten* gibt es keine unnoetige Headline), inklusive klickbarem Link direkt auf den jeweiligen Analyselauf (`/?run=<id>`).
 
 ---
 

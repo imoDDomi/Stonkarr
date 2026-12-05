@@ -5,14 +5,14 @@ on:
     branches: [main]
   push:
     branches: [main]
+    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
   contents: read
-  packages: write
 
 concurrency:
-  group: ci-publish-${{ github.ref }}
+  group: ci-publish-${{ github.event_name == 'pull_request' && github.ref || 'publish' }}
   cancel-in-progress: false
 
 jobs:
@@ -35,6 +35,9 @@ jobs:
     name: Image bauen, testen & nach GHCR promoten
     needs: check
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
     steps:
       - name: Repository auschecken
         uses: actions/checkout@v4
@@ -46,6 +49,13 @@ jobs:
           SHORT_SHA="$(echo "${GITHUB_SHA}" | cut -c1-12)"
           echo "image=ghcr.io/${REPO_LOWER}" >> "$GITHUB_OUTPUT"
           echo "sha_tag=sha-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "is_release_tag=true" >> "$GITHUB_OUTPUT"
+            echo "release_tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_release_tag=false" >> "$GITHUB_OUTPUT"
+            echo "release_tag=" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: OCI-Image (linux/amd64) bauen
         run: |
@@ -59,22 +69,46 @@ jobs:
       - name: Container-Smoke-Test (Start, Health, Demo-Lauf & Neustart-Persistenz)
         run: ./scripts/dev image-test "${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.sha_tag }}"
 
-      - name: Bei GHCR anmelden (nur Push auf main)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - name: Bei GHCR anmelden (Push auf main oder v*-Tag)
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Exakt das getestete Image als Commit-Tag & :stable pushen
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - name: Getestetes Image nach GHCR pushen
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         run: |
           IMAGE="${{ steps.meta.outputs.image }}"
           SHA_TAG="${{ steps.meta.outputs.sha_tag }}"
+          RELEASE_TAG="${{ steps.meta.outputs.release_tag }}"
           docker tag "${IMAGE}:${SHA_TAG}" "${IMAGE}:stable"
           docker push "${IMAGE}:${SHA_TAG}"
           docker push "${IMAGE}:stable"
           echo "### Getestetes Image erfolgreich veroeffentlicht" >> "$GITHUB_STEP_SUMMARY"
           echo "- \`${IMAGE}:${SHA_TAG}\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- \`${IMAGE}:stable\`" >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "${RELEASE_TAG}" ]; then
+            docker tag "${IMAGE}:${SHA_TAG}" "${IMAGE}:${RELEASE_TAG}"
+            docker push "${IMAGE}:${RELEASE_TAG}"
+            echo "- \`${IMAGE}:${RELEASE_TAG}\`" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: GitHub Release fuer v*-Tag automatisch anlegen
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.release_tag }}"
+          IMAGE="${{ steps.meta.outputs.image }}"
+          SHA_TAG="${{ steps.meta.outputs.sha_tag }}"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            echo "GitHub Release ${TAG} existiert bereits – uebersprungen."
+          else
+            NOTES="$(printf 'Docker-Images (GHCR):\n- `%s:%s`\n- `%s:stable`\n- `%s:%s`\n' "${IMAGE}" "${TAG}" "${IMAGE}" "${IMAGE}" "${SHA_TAG}")"
+            gh release create "${TAG}" \
+              --title "Stonkarr ${TAG}" \
+              --generate-notes \
+              --notes "${NOTES}"
+          fi

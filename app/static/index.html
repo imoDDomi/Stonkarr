@@ -25,6 +25,10 @@
           <label for="auth-setup-key">Einmal-Einrichtungsschluessel (aus <code>/secrets/setup_key.txt</code>)</label>
           <input id="auth-setup-key" type="password" autocomplete="off" placeholder="Schluessel aus der lokalen Datei" />
         </div>
+        <label class="inline-check">
+          <input id="auth-remember" type="checkbox" checked />
+          <span>Angemeldet bleiben (90 Tage, auch nach Container-Neustart)</span>
+        </label>
         <button id="auth-submit" class="btn btn-primary" type="submit">Anmelden</button>
         <p id="auth-error" class="badge badge-error hidden"></p>
       </form>
@@ -329,16 +333,12 @@
               </div>
               <hr class="divider" />
               <div class="field">
-                <label for="sec-tg">Telegram Bot-Token <span id="status-telegram_bot_token" class="badge"></span></label>
-                <input id="sec-tg" type="password" autocomplete="off" placeholder="123456:ABC… (von @BotFather)" />
+                <label for="sec-pushover-token">Pushover App API-Token <span id="status-pushover_api_token" class="badge"></span></label>
+                <input id="sec-pushover-token" type="password" autocomplete="off" placeholder="a…" />
               </div>
               <div class="field">
-                <label for="sec-ntfy">ntfy Bearer-Token (optional) <span id="status-ntfy_token" class="badge"></span></label>
-                <input id="sec-ntfy" type="password" autocomplete="off" placeholder="tk_… (optional)" />
-              </div>
-              <div class="field">
-                <label for="sec-discord">Discord Webhook-URL (optional) <span id="status-discord_webhook_url" class="badge"></span></label>
-                <input id="sec-discord" type="password" autocomplete="off" placeholder="https://discord.com/api/webhooks/…" />
+                <label for="sec-pushover-user">Pushover User-Key <span id="status-pushover_user_key" class="badge"></span></label>
+                <input id="sec-pushover-user" type="password" autocomplete="off" placeholder="u…" />
               </div>
               <div class="form-actions">
                 <button class="btn btn-primary" type="submit">Schluessel speichern</button>
@@ -406,41 +406,41 @@
               <hr class="divider" />
               <label class="inline-check">
                 <input id="set-notify-enabled" type="checkbox" />
-                <strong>Kurzfassung nach Tageslauf automatisch ans Handy senden</strong>
+                <strong>Pushover nach automatischem Tageslauf aktivieren</strong>
               </label>
               <div class="field">
                 <label for="set-notify-mode">Zustellmodus</label>
                 <select id="set-notify-mode">
-                  <option value="daily_digest">Taegliche Kurzfassung (auch bei Enthaltung)</option>
-                  <option value="actionable_only">Nur bei Risiko-Warnung oder Tagesprioritaet</option>
+                  <option value="daily_digest">Nach jedem Lauf (Kaufen/Verkaufen hervorgehoben, ohne Halten-Headline)</option>
+                  <option value="actionable_only">Nur bei sofortigem Handlungsbedarf (Kaufen oder Verkaufen)</option>
                 </select>
               </div>
               <div class="grid-2-tight">
-                <label class="inline-check"><input id="set-tg-enabled" type="checkbox" /> Telegram aktivieren</label>
                 <div class="field">
-                  <label for="set-tg-chat">Telegram Chat-ID</label>
-                  <input id="set-tg-chat" placeholder="z. B. 123456789" />
+                  <label for="set-pushover-device">Pushover Geraet (optional)</label>
+                  <input id="set-pushover-device" placeholder="leer = alle Geraete" />
+                </div>
+                <div class="field">
+                  <label for="set-pushover-priority">Standard-Prioritaet</label>
+                  <select id="set-pushover-priority">
+                    <option value="-1">Leise (-1)</option>
+                    <option value="0" selected>Normal (0)</option>
+                    <option value="1">Hoch (1)</option>
+                  </select>
                 </div>
               </div>
-              <div class="grid-3">
-                <label class="inline-check"><input id="set-ntfy-enabled" type="checkbox" /> ntfy aktivieren</label>
-                <div class="field">
-                  <label for="set-ntfy-url">ntfy Server-URL</label>
-                  <input id="set-ntfy-url" value="https://ntfy.sh" />
-                </div>
-                <div class="field">
-                  <label for="set-ntfy-topic">ntfy Topic</label>
-                  <input id="set-ntfy-topic" placeholder="mein-topic" />
-                </div>
-              </div>
-              <div class="grid-2-tight">
-                <label class="inline-check"><input id="set-discord-enabled" type="checkbox" /> Discord aktivieren</label>
-                <label class="inline-check"><input id="set-priv-notify" type="checkbox" /> Lokalen LAN-ntfy/Webhook erlauben</label>
+              <label class="inline-check">
+                <input id="set-pushover-high-action" type="checkbox" checked />
+                <span>Bei Kaufen/Verkaufen automatisch hohe Prioritaet (1) verwenden</span>
+              </label>
+              <div class="field">
+                <label for="set-external-base-url">Web-UI-Adresse fuer klickbaren Link zum Lauf</label>
+                <input id="set-external-base-url" placeholder="z. B. http://192.168.178.50:8088 (leer = automatisch erkannt)" />
               </div>
 
               <div class="form-actions">
                 <button class="btn btn-primary" type="submit">Einstellungen speichern</button>
-                <button id="btn-test-notify" class="btn btn-secondary" type="button">Test-Nachricht senden</button>
+                <button id="btn-test-notify" class="btn btn-secondary" type="button">Pushover-Test senden</button>
               </div>
             </form>
           </div>

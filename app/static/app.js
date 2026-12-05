@@ -123,6 +123,7 @@ document.getElementById("auth-form").addEventListener("submit", async (e) => {
         username: document.getElementById("auth-user").value,
         password: document.getElementById("auth-pass").value,
         setup_key: document.getElementById("auth-setup-key").value,
+        remember_me: document.getElementById("auth-remember").checked,
       }),
     });
     const data = await res.json();
@@ -134,6 +135,15 @@ document.getElementById("auth-form").addEventListener("submit", async (e) => {
     errEl.classList.remove("hidden");
   }
 });
+
+function activateTab(tabId) {
+  document.querySelectorAll(".tab").forEach((t) => {
+    t.classList.toggle("active", t.dataset.tab === tabId);
+  });
+  document.querySelectorAll(".tab-panel").forEach((p) => {
+    p.classList.toggle("active", p.id === tabId);
+  });
+}
 
 async function loadState() {
   try {
@@ -147,8 +157,14 @@ async function loadState() {
     renderStocks();
     renderSettings();
     renderOps();
-    if (!state.selectedRunId && state.data.runs.length > 0) {
-      await selectRun(state.data.runs[0].id);
+    if (!state.selectedRunId) {
+      const requestedRun = Number(new URLSearchParams(window.location.search).get("run") || "0");
+      if (requestedRun > 0) {
+        activateTab("tab-today");
+        await selectRun(requestedRun, { fallbackToFirst: true });
+      } else if (state.data.runs.length > 0) {
+        await selectRun(state.data.runs[0].id);
+      }
     }
   } catch (err) {
     showToast(`Fehler beim Laden: ${err.message}`, true);
@@ -222,13 +238,23 @@ function renderRunsList() {
   });
 }
 
-async function selectRun(runId) {
+async function selectRun(runId, { fallbackToFirst = false } = {}) {
   try {
     state.selectedRunId = runId;
     state.currentRun = await api(`/api/v1/runs/${runId}`);
+    if (window.history && window.history.replaceState) {
+      const targetUrl = new URL(window.location.href);
+      targetUrl.searchParams.set("run", String(runId));
+      window.history.replaceState(null, "", targetUrl.pathname + targetUrl.search);
+    }
     renderRunsList();
     renderCurrentRun();
   } catch (err) {
+    if (fallbackToFirst && state.data && state.data.runs && state.data.runs.length > 0) {
+      showToast(`Lauf #${runId} nicht gefunden – zeige neuesten Bericht.`, true);
+      await selectRun(state.data.runs[0].id, { fallbackToFirst: false });
+      return;
+    }
     showToast(`Bericht konnte nicht geladen werden: ${err.message}`, true);
   }
 }
@@ -599,13 +625,12 @@ function renderSettings() {
   document.getElementById("set-eodhd-cap").value = s.eodhd_daily_units_cap || 20;
   document.getElementById("set-notify-enabled").checked = Boolean(s.notifications_enabled);
   document.getElementById("set-notify-mode").value = s.notify_mode || "daily_digest";
-  document.getElementById("set-tg-enabled").checked = Boolean(s.notify_telegram_enabled);
-  document.getElementById("set-tg-chat").value = s.telegram_chat_id || "";
-  document.getElementById("set-ntfy-enabled").checked = Boolean(s.notify_ntfy_enabled);
-  document.getElementById("set-ntfy-url").value = s.ntfy_url || "https://ntfy.sh";
-  document.getElementById("set-ntfy-topic").value = s.ntfy_topic || "";
-  document.getElementById("set-discord-enabled").checked = Boolean(s.notify_discord_enabled);
-  document.getElementById("set-priv-notify").checked = Boolean(s.allow_private_notify_hosts);
+  document.getElementById("set-pushover-device").value = s.pushover_device || "";
+  document.getElementById("set-pushover-priority").value = String(s.pushover_priority ?? 0);
+  document.getElementById("set-pushover-high-action").checked = s.pushover_high_priority_on_action !== false;
+  const extInput = document.getElementById("set-external-base-url");
+  extInput.value = s.external_base_url || "";
+  extInput.placeholder = d.external_base_url || window.location.origin;
 
   const outbox = d.notifications || [];
   document.getElementById("outbox-table-wrap").innerHTML = outbox.length
@@ -666,12 +691,7 @@ function renderOps() {
 // ---------------------------------------------------------------------------
 
 document.querySelectorAll(".tab").forEach((tabBtn) => {
-  tabBtn.addEventListener("click", () => {
-    document.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
-    document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
-    tabBtn.classList.add("active");
-    document.getElementById(tabBtn.dataset.tab).classList.add("active");
-  });
+  tabBtn.addEventListener("click", () => activateTab(tabBtn.dataset.tab));
 });
 
 document.getElementById("set-preset").addEventListener("change", (e) => {
@@ -831,12 +851,11 @@ document.getElementById("secrets-form").addEventListener("submit", async (e) => 
         alpaca_api_key: document.getElementById("sec-alpaca-key").value,
         alpaca_api_secret: document.getElementById("sec-alpaca-sec").value,
         eodhd_api_key: document.getElementById("sec-eodhd").value,
-        telegram_bot_token: document.getElementById("sec-tg").value,
-        ntfy_token: document.getElementById("sec-ntfy").value,
-        discord_webhook_url: document.getElementById("sec-discord").value,
+        pushover_api_token: document.getElementById("sec-pushover-token").value,
+        pushover_user_key: document.getElementById("sec-pushover-user").value,
       }),
     });
-    ["sec-gemini", "sec-alpaca-key", "sec-alpaca-sec", "sec-eodhd", "sec-tg", "sec-ntfy", "sec-discord"].forEach((id) => {
+    ["sec-gemini", "sec-alpaca-key", "sec-alpaca-sec", "sec-eodhd", "sec-pushover-token", "sec-pushover-user"].forEach((id) => {
       document.getElementById(id).value = "";
     });
     await loadState();
@@ -863,13 +882,10 @@ document.getElementById("settings-form").addEventListener("submit", async (e) =>
         eodhd_daily_units_cap: Number(document.getElementById("set-eodhd-cap").value),
         notifications_enabled: document.getElementById("set-notify-enabled").checked,
         notify_mode: document.getElementById("set-notify-mode").value,
-        notify_telegram_enabled: document.getElementById("set-tg-enabled").checked,
-        telegram_chat_id: document.getElementById("set-tg-chat").value.trim(),
-        notify_ntfy_enabled: document.getElementById("set-ntfy-enabled").checked,
-        ntfy_url: document.getElementById("set-ntfy-url").value.trim(),
-        ntfy_topic: document.getElementById("set-ntfy-topic").value.trim(),
-        notify_discord_enabled: document.getElementById("set-discord-enabled").checked,
-        allow_private_notify_hosts: document.getElementById("set-priv-notify").checked,
+        pushover_device: document.getElementById("set-pushover-device").value.trim(),
+        pushover_priority: Number(document.getElementById("set-pushover-priority").value),
+        pushover_high_priority_on_action: document.getElementById("set-pushover-high-action").checked,
+        external_base_url: document.getElementById("set-external-base-url").value.trim(),
       }),
     });
     await loadState();
@@ -883,10 +899,14 @@ document.getElementById("btn-test-notify").addEventListener("click", async () =>
   try {
     const res = await api("/api/v1/notifications/test", { method: "POST", body: "{}" });
     await loadState();
-    const okN = (res.results || []).filter((r) => r.status === "sent").length;
-    showToast(`Test-Nachricht: ${okN}/${(res.results || []).length} Kanal/Kanaele erfolgreich.`);
+    const first = (res.results || [])[0];
+    if (first && first.status === "sent") {
+      showToast(`Pushover gesendet${first.url ? ` (Link: ${first.url})` : ""}`);
+    } else {
+      showToast(`Pushover-Fehler: ${(first && first.error) || "Unbekannter Fehler"}`, true);
+    }
   } catch (err) {
-    showToast(`Push-Test Fehler: ${err.message}`, true);
+    showToast(`Pushover-Test Fehler: ${err.message}`, true);
   }
 });
 

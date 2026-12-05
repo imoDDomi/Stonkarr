@@ -235,6 +235,15 @@ def make_handler(ctx: AppContext):
                 raise ValueError("JSON-Objekt erwartet.")
             return parsed
 
+        def _detect_request_base_url(self) -> str:
+            host = (self.headers.get("X-Forwarded-Host") or self.headers.get("Host") or "").split(",")[0].strip()
+            if not host or any(c.isspace() for c in host):
+                return ""
+            proto = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+            if proto not in ("http", "https"):
+                proto = "https" if EXTERNAL_BASE_URL.startswith("https://") else "http"
+            return f"{proto}://{host}".rstrip("/")
+
         def _check_auth(self, *, write: bool = False) -> bool:
             cookie = self.headers.get("Cookie", "")
             csrf = self.headers.get("X-CSRF-Token", "")
@@ -279,15 +288,26 @@ def make_handler(ctx: AppContext):
 
             if path == "/api/v1/state":
                 settings = ctx.db.get_settings()
+                detected = self._detect_request_base_url()
+                if detected and detected != settings.get("detected_base_url", ""):
+                    try:
+                        settings = ctx.db.update_settings({"detected_base_url": detected})
+                    except Exception:
+                        pass
                 stocks = ctx.db.list_stocks()
                 eodhd_cap = int(settings.get("eodhd_daily_units_cap", 20))
+                effective_base_url = (
+                    str(settings.get("external_base_url", "")).strip()
+                    or EXTERNAL_BASE_URL
+                    or str(settings.get("detected_base_url", "")).strip()
+                )
                 self._send_json(
                     {
                         "version": __version__,
                         "build_sha": BUILD_SHA,
                         "app_env": APP_ENV,
                         "demo_mode": ctx.demo_mode,
-                        "external_base_url": EXTERNAL_BASE_URL,
+                        "external_base_url": effective_base_url,
                         "schema_version": ctx.db.schema_version,
                         "auth": ctx.auth.status(self.headers.get("Cookie", "")),
                         "settings": settings,
@@ -339,22 +359,33 @@ def make_handler(ctx: AppContext):
             try:
                 # Auth-Routen (ohne vorherige Session)
                 if path == "/api/v1/auth/setup":
+                    remember_me = bool(body.get("remember_me", True))
                     sid, csrf = ctx.auth.setup_admin(
                         str(body.get("username", "admin")),
                         str(body.get("password", "")),
                         str(body.get("setup_key", "")),
+                        remember_me=remember_me,
                     )
                     self._send_json(
-                        {"ok": True, "csrf_token": csrf},
-                        extra_headers={"Set-Cookie": ctx.auth.build_set_cookie_header(sid, secure=is_https)},
+                        {"ok": True, "csrf_token": csrf, "remember_me": remember_me},
+                        extra_headers={
+                            "Set-Cookie": ctx.auth.build_set_cookie_header(sid, secure=is_https, remember_me=remember_me)
+                        },
                     )
                     return
 
                 if path == "/api/v1/auth/login":
-                    sid, csrf = ctx.auth.login(str(body.get("username", "")), str(body.get("password", "")))
+                    remember_me = bool(body.get("remember_me", False))
+                    sid, csrf = ctx.auth.login(
+                        str(body.get("username", "")),
+                        str(body.get("password", "")),
+                        remember_me=remember_me,
+                    )
                     self._send_json(
-                        {"ok": True, "csrf_token": csrf},
-                        extra_headers={"Set-Cookie": ctx.auth.build_set_cookie_header(sid, secure=is_https)},
+                        {"ok": True, "csrf_token": csrf, "remember_me": remember_me},
+                        extra_headers={
+                            "Set-Cookie": ctx.auth.build_set_cookie_header(sid, secure=is_https, remember_me=remember_me)
+                        },
                     )
                     return
 
@@ -367,12 +398,12 @@ def make_handler(ctx: AppContext):
                     return
 
                 if path == "/api/v1/settings":
-                    # Wenn Webhook/ntfy-URL gesetzt wird, SSRF-pruefen (ausser allow_private_notify_hosts aktiv)
-                    allow_priv = bool(body.get("allow_private_notify_hosts", ctx.db.get_settings().get("allow_private_notify_hosts", False)))
-                    for ukey in ("ntfy_url", "webhook_url"):
-                        uval = str(body.get(ukey, "")).strip()
-                        if uval:
-                            validate_public_url(uval, allow_private=allow_priv)
+                    ext_url = str(body.get("external_base_url", "")).strip().rstrip("/")
+                    if "external_base_url" in body:
+                        if ext_url:
+                            validate_public_url(ext_url, allow_private=True)
+                        body = dict(body)
+                        body["external_base_url"] = ext_url
                     updated = ctx.db.update_settings(body)
                     self._send_json({"settings": updated, "scheduler": ctx.scheduler.status()})
                     return
@@ -465,13 +496,15 @@ def make_handler(ctx: AppContext):
 
                 if path == "/api/v1/notifications/test":
                     if ctx.demo_mode:
-                        raise ValueError("Im Demo-Modus werden keine echten Push-Nachrichten gesendet.")
+                        raise ValueError("Im Demo-Modus werden keine echten Pushover-Nachrichten gesendet.")
+                    if not ctx.secrets.get("pushover_api_token") or not ctx.secrets.get("pushover_user_key"):
+                        raise ValueError("Bitte zuerst Pushover API-Token und User-Key links speichern.")
                     latest = ctx.db.get_latest_ok_run()
                     if not latest:
                         latest = {
                             "id": None,
                             "run_date_local": "TEST",
-                            "mode": "demo",
+                            "mode": "live",
                             "report": {
                                 "risk_warnings": [],
                                 "daily_opportunity_priority": None,
@@ -479,9 +512,17 @@ def make_handler(ctx: AppContext):
                                 "new_ideas": [],
                             },
                         }
-                    sent = dispatch_report_notifications(ctx.db, ctx.secrets, latest, force_test=True)
-                    if not sent:
-                        raise ValueError("Kein Benachrichtigungskanal aktiviert (Telegram, ntfy, Discord oder Webhook aktivieren).")
+                    settings = ctx.db.get_settings()
+                    fallback_origin = ""
+                    if not str(settings.get("external_base_url", "")).strip() and not EXTERNAL_BASE_URL:
+                        fallback_origin = self._detect_request_base_url()
+                    sent = dispatch_report_notifications(
+                        ctx.db,
+                        ctx.secrets,
+                        latest,
+                        force_test=True,
+                        base_url_override=fallback_origin,
+                    )
                     self._send_json({"results": sent})
                     return
 

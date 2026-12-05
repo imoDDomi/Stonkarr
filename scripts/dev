@@ -133,7 +133,7 @@ PYEOF
 
   echo "[dev] 4/5 Geheimnis- & Repo-Hygiene-Pruefung ..."
   if [ -d "$ROOT_DIR/.git" ] && command -v git >/dev/null 2>&1; then
-    tracked_secrets="$(git ls-files | grep -E '(^\.local/|secrets\.json$|auth\.json$|setup_key\.txt$|\.pat$|\.sqlite)' || true)"
+    tracked_secrets="$(git ls-files | grep -E '(^\.local/|secrets\.json$|auth\.json$|sessions\.json$|setup_key\.txt$|\.pat$|\.sqlite)' || true)"
     if [ -n "$tracked_secrets" ]; then
       echo "FEHLER: Sensible lokale Dateien sind in Git getrackt:" >&2
       echo "$tracked_secrets" >&2

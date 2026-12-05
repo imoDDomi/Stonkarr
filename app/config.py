@@ -18,6 +18,7 @@ DB_PATH = DATA_DIR / "app.sqlite"
 LEGACY_SPIKE_DB_PATH = DATA_DIR / "spike.sqlite"
 SECRETS_PATH = SECRETS_DIR / "secrets.json"
 AUTH_PATH = SECRETS_DIR / "auth.json"
+SESSIONS_PATH = SECRETS_DIR / "sessions.json"
 SETUP_KEY_PATH = SECRETS_DIR / "setup_key.txt"
 
 APP_ENV = os.environ.get("APP_ENV", "development").strip().lower()
@@ -89,18 +90,14 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "schedule_timezone": "Europe/Berlin",
     "schedule_time_hhmm": "17:15",
     "publish_missed_after_minutes": 45,
-    # Benachrichtigungen (datensparsam: keine Depotbetraege oder Stueckzahlen!)
+    # Pushover-Benachrichtigungen (datensparsam: keine Depotbetraege oder Stueckzahlen!)
     "notifications_enabled": False,
     "notify_mode": "daily_digest",  # daily_digest | actionable_only
-    "notify_telegram_enabled": False,
-    "telegram_chat_id": "",
-    "notify_ntfy_enabled": False,
-    "ntfy_url": "https://ntfy.sh",
-    "ntfy_topic": "",
-    "notify_discord_enabled": False,
-    "notify_webhook_enabled": False,
-    "webhook_url": "",
-    "allow_private_notify_hosts": False,
+    "pushover_device": "",
+    "pushover_priority": 0,  # -1 (leise) | 0 (normal) | 1 (hoch)
+    "pushover_high_priority_on_action": True,
+    "external_base_url": "",
+    "detected_base_url": "",
     # Backups
     "backup_retention_count": 14,
 }

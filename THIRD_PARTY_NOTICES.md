@@ -28,4 +28,4 @@ Die folgenden Plattformen und APIs werden nicht mit diesem Repository ausgeliefe
 - Alpaca Market Data API (`data.alpaca.markets`)
 - EODHD API (`eodhd.com`)
 - Frankfurter FX API (`api.frankfurter.dev`), Europaeische Zentralbank (`ecb.europa.eu`), SEC EDGAR (`data.sec.gov`, `www.sec.gov`), EU TED (`api.ted.europa.eu`), Google News RSS (`news.google.com`), GDELT (`api.gdeltproject.org`), oeffentliche Medien-/IR-RSS-Feeds
-- Optionale Push-Ziele: Telegram Bot API, ntfy, Discord Webhook oder benutzerdefinierter HTTPS-Webhook
+- Optionale Push-Zustellung: Pushover API (`api.pushover.net`)

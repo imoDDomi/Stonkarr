@@ -24,7 +24,7 @@ from app.evidence import (
 )
 from app.http_utils import HttpResponse, UnsafeUrlError, validate_public_url
 from app.llm import analyze_with_gemini, simulate_demo_analysis
-from app.notifications import dispatch_report_notifications, format_daily_digest
+from app.notifications import dispatch_report_notifications, format_daily_digest, send_pushover
 from app.providers import (
     calculate_eodhd_budget_projection,
     parse_ecb_xml,
@@ -136,14 +136,25 @@ class TestSecurityAndSSRF(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             sp = Path(td) / "secrets.json"
             store = SecretsStore(path=sp)
-            store.save_updates({"gemini_api_key": "FAKE_SECRET_KEY_1234567890", "telegram_bot_token": "99999:FAKE_TOKEN_XYZ"})
+            store.save_updates(
+                {
+                    "gemini_api_key": "FAKE_SECRET_KEY_1234567890",
+                    "pushover_api_token": "aFAKE_PUSHOVER_TOKEN_12345",
+                    "pushover_user_key": "uFAKE_PUSHOVER_USER_67890",
+                    "telegram_bot_token": "SHOULD_BE_IGNORED",
+                }
+            )
             mode = os.stat(sp).st_mode & 0o777
             self.assertEqual(mode, 0o600)
             summary = store.status_summary()
             self.assertTrue(summary["gemini_api_key"]["configured"])
+            self.assertTrue(summary["pushover_api_token"]["configured"])
+            self.assertTrue(summary["pushover_user_key"]["configured"])
+            self.assertNotIn("telegram_bot_token", summary)
             self.assertNotIn("FAKE_SECRET_KEY_1234567890", summary["gemini_api_key"]["masked"])
-            redacted = store.redact_text("Fehler mit Key FAKE_SECRET_KEY_1234567890 im Log")
+            redacted = store.redact_text("Fehler mit Key FAKE_SECRET_KEY_1234567890 und uFAKE_PUSHOVER_USER_67890 im Log")
             self.assertNotIn("FAKE_SECRET_KEY_1234567890", redacted)
+            self.assertNotIn("uFAKE_PUSHOVER_USER_67890", redacted)
             self.assertIn("[REDACTED_SECRET]", redacted)
 
 
@@ -377,7 +388,7 @@ class TestPersistenceAuthSchedulerNotifications(unittest.TestCase):
             self.assertTrue(Path(bk["path"]).exists())
             self.assertGreaterEqual(len(db.list_backups()), 1)
 
-    def test_auth_manager_setup_login_csrf(self) -> None:
+    def test_auth_manager_setup_login_csrf_and_remember_me_persistence(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             auth = AuthManager(auth_path=root / "auth.json", setup_key_path=root / "setup_key.txt", require_auth=True)
@@ -387,20 +398,41 @@ class TestPersistenceAuthSchedulerNotifications(unittest.TestCase):
             with self.assertRaises(ValueError):
                 auth.setup_admin("domi", "StarkesPasswort123!", "FALSCHER_KEY")
 
-            sid, csrf = auth.setup_admin("domi", "StarkesPasswort123!", setup_key)
+            sid, csrf = auth.setup_admin("domi", "StarkesPasswort123!", setup_key, remember_me=True)
             self.assertTrue(auth.is_initialized())
             self.assertFalse((root / "setup_key.txt").exists())
+
+            # Persistent Cookie hat Max-Age und sessions.json enthaelt nur Hash (kein Klartext-SID)
+            hdr_remember = auth.build_set_cookie_header(sid, remember_me=True)
+            self.assertIn("Max-Age=7776000", hdr_remember)
+            sessions_file = root / "sessions.json"
+            self.assertTrue(sessions_file.exists())
+            self.assertEqual(os.stat(sessions_file).st_mode & 0o777, 0o600)
+            self.assertNotIn(sid, sessions_file.read_text(encoding="utf-8"))
 
             cookie = f"stonkarr_session={sid}"
             self.assertTrue(auth.is_request_authorized(cookie, require_csrf=False))
             self.assertFalse(auth.is_request_authorized(cookie, require_csrf=True, csrf_header="wrong"))
             self.assertTrue(auth.is_request_authorized(cookie, require_csrf=True, csrf_header=csrf))
 
-            auth.logout(cookie)
-            self.assertFalse(auth.is_request_authorized(cookie, require_csrf=False))
+            # Simuliere Container-Neustart: neuer AuthManager liest gespeicherte Session!
+            auth_restarted = AuthManager(auth_path=root / "auth.json", setup_key_path=root / "setup_key.txt", require_auth=True)
+            self.assertTrue(auth_restarted.is_request_authorized(cookie, require_csrf=False))
+            self.assertTrue(auth_restarted.is_request_authorized(cookie, require_csrf=True, csrf_header=csrf))
 
-            sid2, _ = auth.login("domi", "StarkesPasswort123!")
-            self.assertTrue(auth.is_request_authorized(f"stonkarr_session={sid2}", require_csrf=False))
+            # Abmelden loescht Session auch dauerhaft auf Disk
+            auth_restarted.logout(cookie)
+            self.assertFalse(auth_restarted.is_request_authorized(cookie, require_csrf=False))
+            auth_after_logout = AuthManager(auth_path=root / "auth.json", setup_key_path=root / "setup_key.txt", require_auth=True)
+            self.assertFalse(auth_after_logout.is_request_authorized(cookie, require_csrf=False))
+
+            # Login OHNE Remember-Me: kein Max-Age und ueberlebt keinen Neustart
+            sid_short, _ = auth_after_logout.login("domi", "StarkesPasswort123!", remember_me=False)
+            hdr_short = auth_after_logout.build_set_cookie_header(sid_short, remember_me=False)
+            self.assertNotIn("Max-Age=", hdr_short)
+            self.assertTrue(auth_after_logout.is_request_authorized(f"stonkarr_session={sid_short}", require_csrf=False))
+            auth_restarted_2 = AuthManager(auth_path=root / "auth.json", setup_key_path=root / "setup_key.txt", require_auth=True)
+            self.assertFalse(auth_restarted_2.is_request_authorized(f"stonkarr_session={sid_short}", require_csrf=False))
 
     def test_scheduler_holidays_and_trading_days(self) -> None:
         holidays = xetra_holidays(2026)
@@ -420,18 +452,129 @@ class TestPersistenceAuthSchedulerNotifications(unittest.TestCase):
         )
         self.assertEqual(info["target_date_local"], "2026-12-03")
 
-    def test_notifications_digest_and_idempotency(self) -> None:
+    def test_pushover_digest_action_headlines_no_hold_headline_and_deeplink(self) -> None:
+        # Fall 1: Sofortiger Handlungsbedarf (VERKAUF + KAUF) -> klare Headline + Direktlink
+        action_run = {
+            "id": 42,
+            "run_date_local": "2026-12-05",
+            "mode": "live",
+            "report": {
+                "stocks": [
+                    {
+                        "symbol": "RHM",
+                        "status": "Verkauf pruefen",
+                        "evidence_score": 7,
+                        "is_portfolio_holding": True,
+                        "thesis_broken_risk": True,
+                        "horizon_5d": {"direction": "negativ", "catalyst_summary": "Exportstopp belastet Ausblick"},
+                        "horizon_20d": {"direction": "negativ"},
+                    },
+                    {
+                        "symbol": "NVDA",
+                        "status": "Aufstockung pruefen",
+                        "evidence_score": 8,
+                        "is_portfolio_holding": True,
+                        "thesis_broken_risk": False,
+                        "horizon_5d": {"direction": "positiv", "catalyst_summary": "Neuer Grossauftrag bestaetigt"},
+                        "horizon_20d": {"direction": "positiv"},
+                    },
+                    {
+                        "symbol": "SONY",
+                        "status": "Halten",
+                        "evidence_score": 6,
+                        "is_portfolio_holding": True,
+                        "thesis_broken_risk": False,
+                        "horizon_5d": {"direction": "neutral"},
+                        "horizon_20d": {"direction": "positiv"},
+                    },
+                ],
+                "risk_warnings": [],
+                "daily_opportunity_priority": None,
+                "new_ideas": [],
+            },
+        }
+        digest = format_daily_digest(action_run, external_url="http://192.168.178.50:8088")
+        self.assertTrue(digest["actionable"])
+        self.assertEqual(digest["title"], "HANDELN: VERKAUF RHM | KAUF NVDA")
+        self.assertIn("VERKAUF PRUEFEN:", digest["text"])
+        self.assertIn("KAUF / AUFSTOCKUNG PRUEFEN:", digest["text"])
+        self.assertNotIn("HALTEN:", digest["text"].upper())
+        self.assertEqual(digest["url"], "http://192.168.178.50:8088/?run=42")
+        self.assertEqual(digest["url_title"], "Bericht #42 in Stonkarr oeffnen")
+        self.assertLessEqual(len(digest["text"]), 1024)
+
+        # Fall 2: Nur Halten -> KEINE Halten-Headline!
+        hold_run = {
+            "id": 43,
+            "run_date_local": "2026-12-05",
+            "mode": "live",
+            "report": {
+                "stocks": [
+                    {
+                        "symbol": "SONY",
+                        "status": "Halten",
+                        "evidence_score": 5,
+                        "is_portfolio_holding": True,
+                        "thesis_broken_risk": False,
+                        "horizon_5d": {"direction": "neutral"},
+                        "horizon_20d": {"direction": "positiv"},
+                    },
+                ],
+                "risk_warnings": [],
+                "daily_opportunity_priority": None,
+                "new_ideas": [],
+            },
+        }
+        hold_digest = format_daily_digest(hold_run, external_url="http://192.168.178.50:8088")
+        self.assertFalse(hold_digest["actionable"])
+        self.assertNotIn("halten", hold_digest["title"].lower())
+        self.assertNotIn("HALTEN:", hold_digest["text"].upper())
+        self.assertEqual(hold_digest["url"], "http://192.168.178.50:8088/?run=43")
+
+    def test_pushover_wire_format_priority_and_idempotency(self) -> None:
+        captured_requests = []
+
+        def fake_fetch(url, **kwargs):
+            captured_requests.append((url, kwargs))
+            return HttpResponse(
+                url=url,
+                status=200,
+                body=b'{"status":1,"request":"po-req-999"}',
+                content_type="application/json",
+                elapsed_ms=15,
+            )
+
+        with mock.patch("app.notifications.fetch_url", side_effect=fake_fetch):
+            res = send_pushover(
+                "aTESTTOKEN",
+                "uTESTUSER",
+                "HANDELN: KAUF NVDA",
+                "KAUF / AUFSTOCKUNG PRUEFEN:\n• NVDA (8/10)",
+                url="http://192.168.178.50:8088/?run=7",
+                url_title="Bericht #7 in Stonkarr oeffnen",
+                device="iphone",
+                priority=1,
+            )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["external_id"], "po-req-999")
+        self.assertEqual(captured_requests[0][0], "https://api.pushover.net/1/messages.json")
+        body_str = captured_requests[0][1]["raw_body"].decode("utf-8")
+        self.assertIn("url=http%3A%2F%2F192.168.178.50%3A8088%2F%3Frun%3D7", body_str)
+        self.assertIn("priority=1", body_str)
+        self.assertIn("device=iphone", body_str)
+
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             db = AppDatabase(db_path=root / "app.sqlite", backups_dir=root / "backups", legacy_spike_db=None)
             secrets = SecretsStore(path=root / "secrets.json")
+            secrets.save_updates({"pushover_api_token": "aTESTTOKEN", "pushover_user_key": "uTESTUSER"})
             db.update_settings(
                 {
                     "notifications_enabled": True,
-                    "notify_mode": "always",
-                    "notify_ntfy_enabled": True,
-                    "ntfy_url": "https://ntfy.sh",
-                    "ntfy_topic": "test-topic-unit",
+                    "notify_mode": "daily_digest",
+                    "pushover_priority": 0,
+                    "pushover_high_priority_on_action": True,
+                    "external_base_url": "http://192.168.178.50:8088",
                 }
             )
             pkt = build_demo_evidence_packet(db)
@@ -454,26 +597,28 @@ class TestPersistenceAuthSchedulerNotifications(unittest.TestCase):
                 evidence=pkt,
                 report=scored,
                 raw_prompt_preview="",
-                run_date_local="2026-12-03",
+                run_date_local="2026-12-05",
             )
-            digest = format_daily_digest(saved)
-            self.assertEqual(digest["schema"], "DailyReportV1")
-            self.assertNotIn("buy_in", digest["text"].lower())
 
             sent_calls = []
 
-            def fake_ntfy(*args, **kwargs):
-                sent_calls.append(args)
-                return {"ok": True, "external_id": "ntfy-123"}
+            def fake_pushover(*args, **kwargs):
+                sent_calls.append((args, kwargs))
+                return {"ok": True, "external_id": "po-123"}
 
-            with mock.patch("app.notifications.send_ntfy", side_effect=fake_ntfy):
+            with mock.patch("app.notifications.send_pushover", side_effect=fake_pushover):
                 r1 = dispatch_report_notifications(db, secrets, saved, force_test=False)
                 r2 = dispatch_report_notifications(db, secrets, saved, force_test=False)
 
             self.assertEqual(len(r1), 1)
+            self.assertEqual(r1[0]["channel"], "pushover")
             self.assertEqual(r1[0]["status"], "sent")
+            self.assertEqual(r1[0]["url"], f"http://192.168.178.50:8088/?run={saved['id']}")
             self.assertEqual(len(r2), 0)  # Idempotenz verhindert Doppelversand!
             self.assertEqual(len(sent_calls), 1)
+            # Bei Demo-Lauf mit Handlungsbedarf wird Prioritaet automatisch auf 1 erhoeht
+            if format_daily_digest(saved)["actionable"]:
+                self.assertEqual(sent_calls[0][1]["priority"], 1)
 
 
 class TestHTTPServerEndToEnd(unittest.TestCase):
@@ -502,17 +647,25 @@ class TestHTTPServerEndToEnd(unittest.TestCase):
                     urllib.request.urlopen(f"{base}/api/v1/state", timeout=3)
                 self.assertEqual(err_ctx.exception.code, 401)
 
-                # 3. Einmal-Setup mit Setup-Key
+                # 3. Einmal-Setup mit Setup-Key & Remember-Me
                 setup_key = (root / "setup_key.txt").read_text(encoding="utf-8").strip()
                 req_setup = urllib.request.Request(
                     f"{base}/api/v1/auth/setup",
-                    data=json.dumps({"username": "domi", "password": "SicheresTestPasswort2026", "setup_key": setup_key}).encode("utf-8"),
+                    data=json.dumps(
+                        {
+                            "username": "domi",
+                            "password": "SicheresTestPasswort2026",
+                            "setup_key": setup_key,
+                            "remember_me": True,
+                        }
+                    ).encode("utf-8"),
                     headers={"Content-Type": "application/json"},
                     method="POST",
                 )
                 with urllib.request.urlopen(req_setup, timeout=5) as r:
                     self.assertEqual(r.status, 200)
                     set_cookie = r.headers.get("Set-Cookie", "")
+                    self.assertIn("Max-Age=7776000", set_cookie)
                     cookie_pair = set_cookie.split(";", 1)[0]
                     csrf = json.loads(r.read().decode("utf-8"))["csrf_token"]
 
@@ -574,7 +727,55 @@ class TestHTTPServerEndToEnd(unittest.TestCase):
                     st = json.loads(r.read().decode("utf-8"))
                     self.assertGreater(len(st["forecasts"]), 0)
 
-                # 7. Manuelles Online-Backup via API
+                # 7. Pushover-Einstellungen + Test-Push mit klickbarem Link zum Lauf
+                req_sec = urllib.request.Request(
+                    f"{base}/api/v1/secrets",
+                    data=json.dumps({"pushover_api_token": "aTESTTOKEN", "pushover_user_key": "uTESTUSER"}).encode("utf-8"),
+                    headers=auth_headers,
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_sec, timeout=5) as r:
+                    self.assertEqual(r.status, 200)
+
+                req_set = urllib.request.Request(
+                    f"{base}/api/v1/settings",
+                    data=json.dumps(
+                        {
+                            "notifications_enabled": True,
+                            "external_base_url": "http://192.168.178.50:8088",
+                        }
+                    ).encode("utf-8"),
+                    headers=auth_headers,
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_set, timeout=5) as r:
+                    self.assertEqual(r.status, 200)
+
+                pushed = []
+
+                def fake_push(*args, **kwargs):
+                    pushed.append((args, kwargs))
+                    return {"ok": True, "external_id": "po-e2e"}
+
+                with mock.patch("app.notifications.send_pushover", side_effect=fake_push):
+                    req_push = urllib.request.Request(
+                        f"{base}/api/v1/notifications/test",
+                        data=b"{}",
+                        headers=auth_headers,
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req_push, timeout=5) as r:
+                        self.assertEqual(r.status, 200)
+                        push_res = json.loads(r.read().decode("utf-8"))
+                        self.assertEqual(push_res["results"][0]["status"], "sent")
+                        self.assertEqual(
+                            push_res["results"][0]["url"],
+                            f"http://192.168.178.50:8088/?run={run_data['id']}",
+                        )
+                self.assertEqual(len(pushed), 1)
+                self.assertEqual(pushed[0][1]["url"], f"http://192.168.178.50:8088/?run={run_data['id']}")
+
+                # 8. Manuelles Online-Backup via API
                 req_bk = urllib.request.Request(f"{base}/api/v1/backups", data=b"{}", headers=auth_headers, method="POST")
                 with urllib.request.urlopen(req_bk, timeout=5) as r:
                     self.assertEqual(r.status, 201)

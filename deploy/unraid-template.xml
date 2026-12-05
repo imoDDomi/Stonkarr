@@ -6,7 +6,7 @@
   <Network>bridge</Network>
   <Shell>sh</Shell>
   <Privileged>false</Privileged>
-  <Overview>Stonkarr – Self-hosted taeglicher Aktien- &amp; Evidenz-Assistent (5 &amp; 20 Handelstage) mit lokaler SQLite-Datenbank, automatischem Boersentags-Scheduler, Online-Backups und Telegram/ntfy-Kurzfassung. Ersetze DEIN-GITHUB-NAME im Repository-Feld durch deinen GitHub-Benutzernamen in Kleinbuchstaben.</Overview>
+  <Overview>Stonkarr – Self-hosted taeglicher Aktien- &amp; Evidenz-Assistent (5 &amp; 20 Handelstage) mit lokaler SQLite-Datenbank, automatischem Boersentags-Scheduler, Online-Backups und Pushover-Benachrichtigungen mit Direktlink zum Lauf. Ersetze DEIN-GITHUB-NAME im Repository-Feld durch deinen GitHub-Benutzernamen in Kleinbuchstaben.</Overview>
   <Category>Productivity: Tools:</Category>
   <WebUI>http://[IP]:[PORT:8080]</WebUI>
   <Icon>https://raw.githubusercontent.com/walkxcode/dashboard-icons/main/png/homebox.png</Icon>
@@ -16,5 +16,5 @@
   <Config Name="Geheimnisverzeichnis (/secrets)" Target="/secrets" Default="/mnt/user/appdata/stonkarr/secrets" Mode="rw" Description="Getrenntes Verzeichnis fuer API-Keys, Admin-Login und Einmal-Setup-Key." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/stonkarr/secrets</Config>
   <Config Name="Zeitzone" Target="TZ" Default="Europe/Berlin" Mode="" Description="IANA-Zeitzone fuer Container-Logs und Standard-Zeitplan" Type="Variable" Display="always" Required="true" Mask="false">Europe/Berlin</Config>
   <Config Name="Login erforderlich" Target="REQUIRE_AUTH" Default="1" Mode="" Description="1 = Admin-Login + Einmal-Setup-Key aktiv (empfohlen), 0 = nur falls Zugang bereits anderweitig per Proxy/VPN abgesichert ist" Type="Variable" Display="always" Required="false" Mask="false">1</Config>
-  <Config Name="Externe URL (optional)" Target="EXTERNAL_BASE_URL" Default="" Mode="" Description="Optionaler Link fuer Telegram/ntfy-Benachrichtigungen (z. B. https://aktien.mein-vpn.local)" Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+  <Config Name="Externe URL (optional)" Target="EXTERNAL_BASE_URL" Default="" Mode="" Description="Web-UI-Adresse fuer klickbaren Link in Pushover (z. B. http://192.168.178.50:8088 oder https://stonkarr.mein-vpn.local) – auch direkt in der Web-UI einstellbar." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
 </Container>

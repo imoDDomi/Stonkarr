@@ -1,4 +1,4 @@
-"""Schlanke lokale Admin-Authentifizierung (PBKDF2-HMAC-SHA256, HttpOnly-Cookies, CSRF-Token, Setup-Key)."""
+"""Schlanke lokale Admin-Authentifizierung (PBKDF2-HMAC-SHA256, persistente Remember-Me-Sessions, CSRF, Setup-Key)."""
 
 from __future__ import annotations
 
@@ -8,15 +8,17 @@ import hmac
 import json
 import os
 import secrets
+import threading
 import time
 from http.cookies import SimpleCookie
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 from .config import AUTH_PATH, REQUIRE_AUTH, SETUP_KEY_PATH
 
 SESSION_COOKIE_NAME = "stonkarr_session"
-SESSION_TTL_SECONDS = 14 * 24 * 3600  # 14 Tage bequem fuer Einzelanwender
+SESSION_TTL_REMEMBER_SECONDS = 90 * 24 * 3600  # 90 Tage bei "Angemeldet bleiben"
+SESSION_TTL_SHORT_SECONDS = 24 * 3600  # 24 Stunden fuer normale Browser-Session
 
 
 def _hash_password(password: str, salt: bytes) -> str:
@@ -25,21 +27,77 @@ def _hash_password(password: str, salt: bytes) -> str:
     return base64.b64encode(dk).decode("ascii")
 
 
+def _hash_sid(sid: str) -> str:
+    return hashlib.sha256(sid.encode("utf-8")).hexdigest()
+
+
 class AuthManager:
-    """Verwaltet Passwort-Setup, signierte Sessions und CSRF-Schutz (reine Stdlib)."""
+    """Verwaltet Passwort-Setup, persistente Sessions (Neustart-fest) und CSRF-Schutz (reine Stdlib)."""
 
     def __init__(
         self,
         auth_path: Path = AUTH_PATH,
         setup_key_path: Path = SETUP_KEY_PATH,
         require_auth: bool = REQUIRE_AUTH,
+        sessions_path: Optional[Path] = None,
     ) -> None:
         self.auth_path = auth_path
         self.setup_key_path = setup_key_path
+        self.sessions_path = sessions_path or (auth_path.parent / "sessions.json")
         self.require_auth = require_auth
-        self._sessions: Dict[str, Tuple[str, float, str]] = {}  # sid -> (user, exp, csrf)
+        self._lock = threading.Lock()
+        # sid_hash -> {"username": str, "expires_at": float, "csrf": str, "remember_me": bool}
+        self._sessions: Dict[str, Dict[str, Any]] = {}
+        self._load_persisted_sessions()
         if self.require_auth and not self.is_initialized():
             self._ensure_setup_key()
+
+    def _load_persisted_sessions(self) -> None:
+        if not self.sessions_path.exists():
+            return
+        try:
+            raw = json.loads(self.sessions_path.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                return
+            now = time.time()
+            loaded: Dict[str, Dict[str, Any]] = {}
+            for sid_hash, entry in raw.items():
+                if not isinstance(entry, dict):
+                    continue
+                exp = float(entry.get("expires_at", 0))
+                if exp > now and entry.get("username") and entry.get("csrf"):
+                    loaded[str(sid_hash)] = {
+                        "username": str(entry["username"]),
+                        "expires_at": exp,
+                        "csrf": str(entry["csrf"]),
+                        "remember_me": bool(entry.get("remember_me", True)),
+                    }
+            self._sessions = loaded
+        except Exception:
+            self._sessions = {}
+
+    def _persist_sessions_locked(self) -> None:
+        now = time.time()
+        to_save = {
+            sid_hash: entry
+            for sid_hash, entry in self._sessions.items()
+            if float(entry.get("expires_at", 0)) > now and bool(entry.get("remember_me", False))
+        }
+        try:
+            self.sessions_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = self.sessions_path.with_suffix(".tmp")
+            tmp_path.write_text(json.dumps(to_save, indent=2), encoding="utf-8")
+            try:
+                os.chmod(tmp_path, 0o600)
+            except OSError:
+                pass
+            tmp_path.replace(self.sessions_path)
+            try:
+                os.chmod(self.sessions_path, 0o600)
+            except OSError:
+                pass
+        except OSError:
+            pass
 
     def _ensure_setup_key(self) -> str:
         if self.setup_key_path.exists():
@@ -77,7 +135,14 @@ class AuthManager:
             "setup_key_file": str(self.setup_key_path) if not self.is_initialized() else "",
         }
 
-    def setup_admin(self, username: str, password: str, setup_key: str) -> Tuple[str, str]:
+    def setup_admin(
+        self,
+        username: str,
+        password: str,
+        setup_key: str,
+        *,
+        remember_me: bool = True,
+    ) -> Tuple[str, str]:
         """Einmalige Einrichtung des Admin-Kontos mit lokalem Setup-Schluessel."""
         if self.is_initialized():
             raise ValueError("Administrator-Konto ist bereits eingerichtet.")
@@ -106,9 +171,9 @@ class AuthManager:
             self.setup_key_path.unlink()
         except OSError:
             pass
-        return self._create_session(uname)
+        return self._create_session(uname, remember_me=remember_me)
 
-    def login(self, username: str, password: str) -> Tuple[str, str]:
+    def login(self, username: str, password: str, *, remember_me: bool = False) -> Tuple[str, str]:
         if not self.is_initialized():
             raise ValueError("Bitte zuerst das Administrator-Konto einrichten.")
         rec = json.loads(self.auth_path.read_text(encoding="utf-8"))
@@ -117,19 +182,39 @@ class AuthManager:
         candidate = _hash_password(password or "", salt)
         if not (hmac.compare_digest(uname, rec["username"]) and hmac.compare_digest(candidate, rec["password_hash"])):
             raise ValueError("Benutzername oder Passwort falsch.")
-        return self._create_session(uname)
+        return self._create_session(uname, remember_me=remember_me)
 
-    def _create_session(self, username: str) -> Tuple[str, str]:
+    def _create_session(self, username: str, *, remember_me: bool = False) -> Tuple[str, str]:
         sid = secrets.token_urlsafe(32)
         csrf = secrets.token_urlsafe(24)
-        exp = time.time() + SESSION_TTL_SECONDS
-        self._sessions[sid] = (username, exp, csrf)
+        ttl = SESSION_TTL_REMEMBER_SECONDS if remember_me else SESSION_TTL_SHORT_SECONDS
+        exp = time.time() + ttl
+        sid_hash = _hash_sid(sid)
+        with self._lock:
+            # Abgelaufene Eintraege aufraeumen
+            now = time.time()
+            expired = [k for k, v in self._sessions.items() if float(v.get("expires_at", 0)) <= now]
+            for k in expired:
+                self._sessions.pop(k, None)
+            self._sessions[sid_hash] = {
+                "username": username,
+                "expires_at": exp,
+                "csrf": csrf,
+                "remember_me": bool(remember_me),
+            }
+            if remember_me or expired:
+                self._persist_sessions_locked()
         return sid, csrf
 
     def logout(self, cookie_header: str) -> None:
         sid = self._extract_sid(cookie_header)
-        if sid:
-            self._sessions.pop(sid, None)
+        if not sid:
+            return
+        sid_hash = _hash_sid(sid)
+        with self._lock:
+            removed = self._sessions.pop(sid_hash, None)
+            if removed is not None:
+                self._persist_sessions_locked()
 
     def _extract_sid(self, cookie_header: str) -> str:
         if not cookie_header:
@@ -146,13 +231,17 @@ class AuthManager:
         sid = self._extract_sid(cookie_header)
         if not sid:
             return None
-        sess = self._sessions.get(sid)
-        if not sess:
-            return None
-        if sess[1] < time.time():
-            self._sessions.pop(sid, None)
-            return None
-        return sess
+        sid_hash = _hash_sid(sid)
+        with self._lock:
+            entry = self._sessions.get(sid_hash)
+            if not entry:
+                return None
+            exp = float(entry.get("expires_at", 0))
+            if exp < time.time():
+                self._sessions.pop(sid_hash, None)
+                self._persist_sessions_locked()
+                return None
+            return str(entry["username"]), exp, str(entry["csrf"])
 
     def is_request_authorized(self, cookie_header: str, *, require_csrf: bool = False, csrf_header: str = "") -> bool:
         if not self.require_auth:
@@ -164,14 +253,15 @@ class AuthManager:
             return hmac.compare_digest((csrf_header or "").strip(), sess[2])
         return True
 
-    def build_set_cookie_header(self, sid: str, *, secure: bool = False) -> str:
+    def build_set_cookie_header(self, sid: str, *, secure: bool = False, remember_me: bool = False) -> str:
         parts = [
             f"{SESSION_COOKIE_NAME}={sid}",
             "Path=/",
             "HttpOnly",
             "SameSite=Lax",
-            f"Max-Age={SESSION_TTL_SECONDS}",
         ]
+        if remember_me:
+            parts.append(f"Max-Age={SESSION_TTL_REMEMBER_SECONDS}")
         if secure:
             parts.append("Secure")
         return "; ".join(parts)

@@ -1,6 +1,6 @@
 # Stonkarr
 
-Self-hosted, wartungsarmer **Tages-Aktienassistent** (Einzelcontainer fuer Unraid, 100 % Python-Standardbibliothek, keine externen CDNs). Analysiert einmal pro Boersentag deine Depot-Aktien auf **5 Handelstage** und **20 Handelstage**, bewertet Nachrichten + Marktdaten mit **Gemini** (`gemini-3.8-flash` mit automatischem Fallback auf `gemini-3.5-flash-lite`), fuehrt ein unveraenderliches **Prognosejournal** und schickt dir eine kurze Zusammenfassung direkt aufs Handy (**Telegram**, **ntfy**, Discord oder Webhook).
+Self-hosted, wartungsarmer **Tages-Aktienassistent** (Einzelcontainer fuer Unraid, 100 % Python-Standardbibliothek, keine externen CDNs). Analysiert einmal pro Boersentag deine Depot-Aktien auf **5 Handelstage** und **20 Handelstage**, bewertet Nachrichten + Marktdaten mit **Gemini** (`gemini-3.8-flash` mit automatischem Fallback auf `gemini-3.5-flash-lite`), fuehrt ein unveraenderliches **Prognosejournal** und schickt dir eine handlungsorientierte Kurzfassung mit Direktlink zum Lauf per **Pushover** aufs Handy.
 
 ---
 
@@ -33,7 +33,7 @@ Self-hosted, wartungsarmer **Tages-Aktienassistent** (Einzelcontainer fuer Unrai
 
 ## Betrieb auf Unraid (Einmalige Einrichtung)
 
-Die vollstaendige Schritt-fuer-Schritt-Anleitung (GitHub-Repo pushen, optionales PAT/User-Script fuer private GHCR-Images, Template-Import, *CA Auto Update Applications*, Telegram/ntfy & 60-Sekunden-Rollback) findest du in:
+Die vollstaendige Schritt-fuer-Schritt-Anleitung (GitHub-Repo pushen, optionales PAT/User-Script fuer private GHCR-Images, Template-Import, *CA Auto Update Applications*, Pushover & 60-Sekunden-Rollback) findest du in:
 
 - **[docs/unraid-setup.md](docs/unraid-setup.md)**
 - **[deploy/Dockerfile](deploy/Dockerfile)**

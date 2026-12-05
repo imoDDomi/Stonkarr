@@ -14,10 +14,8 @@ KNOWN_SECRET_KEYS = (
     "eodhd_api_key",
     "alpaca_api_key",
     "alpaca_api_secret",
-    "telegram_bot_token",
-    "ntfy_token",
-    "discord_webhook_url",
-    "webhook_bearer_token",
+    "pushover_api_token",
+    "pushover_user_key",
 )
 
 ENV_FALLBACK_MAP = {
@@ -25,10 +23,8 @@ ENV_FALLBACK_MAP = {
     "eodhd_api_key": "EODHD_API_KEY",
     "alpaca_api_key": "ALPACA_API_KEY",
     "alpaca_api_secret": "ALPACA_API_SECRET",
-    "telegram_bot_token": "TELEGRAM_BOT_TOKEN",
-    "ntfy_token": "NTFY_TOKEN",
-    "discord_webhook_url": "DISCORD_WEBHOOK_URL",
-    "webhook_bearer_token": "WEBHOOK_BEARER_TOKEN",
+    "pushover_api_token": "PUSHOVER_API_TOKEN",
+    "pushover_user_key": "PUSHOVER_USER_KEY",
 }
 
 

@@ -1,152 +1,274 @@
-"""Datensparsame Zustelladapter (Telegram, ntfy, Discord, Webhook) ueber gemeinsames DailyReportV1."""
+"""Datensparsame Pushover-Benachrichtigungen mit direktem Link zum Lauf und klarem Handlungsfokus."""
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+import urllib.parse
+from typing import Any, Dict, List, Optional, Set
 
 from .config import EXTERNAL_BASE_URL
 from .http_utils import fetch_url
 from .secrets_store import SecretsStore
 from .storage import AppDatabase
 
+PUSHOVER_API_URL = "https://api.pushover.net/1/messages.json"
+
+
+def _resolve_base_url(settings: Optional[Dict[str, Any]] = None, explicit_url: str = "") -> str:
+    candidates = [
+        explicit_url,
+        str((settings or {}).get("external_base_url", "")),
+        EXTERNAL_BASE_URL,
+        str((settings or {}).get("detected_base_url", "")),
+    ]
+    for cand in candidates:
+        cleaned = (cand or "").strip().rstrip("/")
+        if cleaned.startswith(("http://", "https://")):
+            return cleaned
+    return ""
+
+
+def _build_run_url(base_url: str, run_id: Optional[int]) -> str:
+    clean = (base_url or "").strip().rstrip("/")
+    if not clean:
+        return ""
+    if run_id is not None:
+        return f"{clean}/?run={run_id}"
+    return f"{clean}/"
+
+
+def _short_reason(stock: Dict[str, Any]) -> str:
+    h5 = stock.get("horizon_5d") or {}
+    raw = str(h5.get("catalyst_summary") or h5.get("thesis") or stock.get("strongest_counterargument") or "").strip()
+    raw = " ".join(raw.split())
+    return raw[:110] if raw else "Details im Bericht"
+
 
 def format_daily_digest(run: Dict[str, Any], *, external_url: str = EXTERNAL_BASE_URL) -> Dict[str, Any]:
     """
-    Erzeugt eine datensparsame Kurzfassung (DailyReportV1).
-    Enthaelt NIEMALS persoenliche Depotbetraege, Stueckzahlen, Gewichte oder Buy-ins!
+    Erzeugt eine kompakte, handlungsorientierte Pushover-Nachricht (DailyReportV1).
+    - Sofort sichtbar im Titel & oben im Text, wenn bei Positionen KAUF oder VERKAUF ansteht.
+    - 'Halten' bekommt KEINE eigene Headline.
+    - Klickbarer Deep-Link direkt auf den konkreten Analyselauf (/?run=<id>).
+    - Enthaelt NIEMALS persoenliche Depotbetraege, Stueckzahlen, Gewichte oder Buy-ins!
     """
     rep = run.get("report") or {}
-    run_id = run.get("id", "?")
+    run_id: Optional[int] = run.get("id")
     run_date = run.get("run_date_local") or str(run.get("created_at", ""))[:10]
     risks = rep.get("risk_warnings") or []
     opp = rep.get("daily_opportunity_priority")
     ideas = rep.get("new_ideas") or []
     stocks = rep.get("stocks") or []
 
-    actionable = bool(risks or opp or any(s.get("status") in ("Verkauf pruefen", "Aufstockung pruefen", "Kauf pruefen") for s in stocks))
+    sell_items: List[Dict[str, Any]] = []
+    buy_items: List[Dict[str, Any]] = []
+    passive_items: List[Dict[str, Any]] = []
+    seen_sell: Set[str] = set()
+    seen_buy: Set[str] = set()
 
-    lines: List[str] = [f"Stonkarr – Tagesbericht {run_date} (#{run_id})"]
-    if run.get("mode") == "demo":
-        lines[0] += " [DEMO]"
+    for s in stocks:
+        sym = str(s.get("symbol", "")).upper().strip()
+        if not sym:
+            continue
+        status = str(s.get("status", "")).strip()
+        score = s.get("evidence_score", "?")
+        is_holding = bool(s.get("is_portfolio_holding", True))
+        thesis_broken = bool(s.get("thesis_broken_risk", False))
+        h5_dir = str((s.get("horizon_5d") or {}).get("direction", "?"))
 
-    if risks:
-        lines.append("")
-        lines.append(f"RISIKO-WARNUNGEN ({len(risks)}):")
-        for w in risks:
-            lines.append(f"- {w['symbol']} ({w['status']}, {w['evidence_score']}/10): {str(w.get('reason', ''))[:140]}")
+        if status == "Verkauf pruefen" or (is_holding and thesis_broken):
+            seen_sell.add(sym)
+            sell_items.append(
+                {
+                    "symbol": sym,
+                    "score": score,
+                    "action": status or "Verkauf pruefen",
+                    "reason": _short_reason(s),
+                    "h5": h5_dir,
+                }
+            )
+        elif status in ("Aufstockung pruefen", "Kauf pruefen"):
+            seen_buy.add(sym)
+            buy_items.append(
+                {
+                    "symbol": sym,
+                    "score": score,
+                    "action": status,
+                    "reason": _short_reason(s),
+                    "h5": h5_dir,
+                }
+            )
+        else:
+            passive_items.append(s)
 
-    lines.append("")
-    if opp:
-        lines.append(f"TAGESPRIORITAET: {opp['symbol']} – {opp['action']} ({opp['evidence_score']}/10)")
-        lines.append(f"  {str(opp.get('horizon_5d_summary', ''))[:160]}")
+    # Zusaetzliche Risikowarnungen beruecksichtigen, falls nicht schon ueber stocks erfasst
+    for w in risks:
+        sym = str(w.get("symbol", "")).upper().strip()
+        if sym and sym not in seen_sell:
+            seen_sell.add(sym)
+            sell_items.append(
+                {
+                    "symbol": sym,
+                    "score": w.get("evidence_score", "?"),
+                    "action": str(w.get("status") or "Verkauf pruefen"),
+                    "reason": " ".join(str(w.get("reason", "")).split())[:110] or "Risikowarnung",
+                    "h5": "negativ",
+                }
+            )
+
+    # Tagesprioritaet beruecksichtigen, falls nicht schon in buy_items
+    if opp and isinstance(opp, dict):
+        sym = str(opp.get("symbol", "")).upper().strip()
+        if sym and sym not in seen_buy and sym not in seen_sell:
+            seen_buy.add(sym)
+            buy_items.append(
+                {
+                    "symbol": sym,
+                    "score": opp.get("evidence_score", "?"),
+                    "action": str(opp.get("action") or "Kauf pruefen"),
+                    "reason": " ".join(str(opp.get("horizon_5d_summary", "")).split())[:110] or "Tagesprioritaet",
+                    "h5": "positiv",
+                }
+            )
+
+    actionable = bool(sell_items or buy_items)
+
+    # Sperrbildschirm-Titel: Sofort erkennbar bei KAUF/VERKAUF – KEINE Headline fuer 'Halten'!
+    title_parts: List[str] = []
+    if sell_items:
+        syms = ", ".join(x["symbol"] for x in sell_items[:3])
+        title_parts.append(f"VERKAUF {syms}")
+    if buy_items:
+        syms = ", ".join(x["symbol"] for x in buy_items[:3])
+        title_parts.append(f"KAUF {syms}")
+
+    if title_parts:
+        title = "HANDELN: " + " | ".join(title_parts)
     else:
-        lines.append("TAGESPRIORITAET: Heute keine ausreichend belegte Handlung (Enthaltung).")
+        title = f"Stonkarr {run_date}: Kein Handlungsbedarf"
 
-    if stocks:
-        lines.append("")
-        lines.append("UEBERBLICK (5T / 20T):")
-        for s in stocks[:15]:
+    if run.get("mode") == "demo":
+        title = f"[DEMO] {title}"
+
+    # Nachrichtentext (Pushover-Limit: 1024 Zeichen)
+    lines: List[str] = []
+
+    if sell_items:
+        lines.append("VERKAUF PRUEFEN:")
+        for item in sell_items:
+            lines.append(f"• {item['symbol']} ({item['score']}/10, 5T {item['h5']}): {item['reason']}")
+
+    if buy_items:
+        if lines:
+            lines.append("")
+        lines.append("KAUF / AUFSTOCKUNG PRUEFEN:")
+        for item in buy_items:
+            lines.append(f"• {item['symbol']} ({item['score']}/10, 5T {item['h5']}): {item['reason']}")
+
+    if not actionable:
+        run_label = f"Lauf #{run_id} ({run_date})" if run_id is not None else f"Test ({run_date})"
+        lines.append(f"{run_label}: Kein sofortiger Handlungsbedarf bei deinen Positionen.")
+
+    # Passive Positionen (Halten/Beobachten/Abwarten) kompakt ohne eigene 'Halten'-Headline
+    if passive_items:
+        compact = []
+        for s in passive_items[:12]:
             h5 = (s.get("horizon_5d") or {}).get("direction", "?")
             h20 = (s.get("horizon_20d") or {}).get("direction", "?")
-            lines.append(f"- {s['symbol']}: {s.get('status')} ({s.get('evidence_score')}/10) | 5T: {h5}, 20T: {h20}")
+            compact.append(f"{s['symbol']} (5T {h5}/20T {h20})")
+        if lines:
+            lines.append("")
+        lines.append("Ohne Aktion: " + ", ".join(compact))
 
     if ideas:
-        lines.append("")
-        lines.append("NEUE IDEEN:")
-        for idea in ideas[:3]:
+        idea_labels = []
+        for idea in ideas[:2]:
             hint = f" ({idea['ticker_hint']})" if idea.get("ticker_hint") else ""
-            lines.append(f"- {idea['company_name']}{hint}: {str(idea.get('why_affected', ''))[:120]}")
+            idea_labels.append(f"{idea['company_name']}{hint}")
+        lines.append("Neue Ideen: " + ", ".join(idea_labels))
 
-    if external_url:
-        lines.append("")
-        lines.append(f"Details in Web-UI: {external_url}")
+    text = "\n".join(lines).strip()
+    if len(text) > 1020:
+        text = text[:1017].rstrip() + "…"
 
-    text = "\n".join(lines)
-    title = (
-        f"Stonkarr {run_date}: {opp['symbol']} ({opp['action']})"
-        if opp
-        else (
-            f"Stonkarr {run_date}: {len(risks)} Risikowarnung(en)"
-            if risks
-            else f"Stonkarr {run_date}: Keine Handlung"
-        )
-    )
+    run_url = _build_run_url(external_url, run_id)
+    url_title = f"Bericht #{run_id} in Stonkarr oeffnen" if run_id is not None else "Stonkarr oeffnen"
+
     return {
         "schema": "DailyReportV1",
-        "run_id": run.get("id"),
+        "run_id": run_id,
         "date": run_date,
-        "title": title,
+        "title": title[:250],
         "text": text,
+        "url": run_url[:512],
+        "url_title": url_title[:100],
         "actionable": actionable,
-        "risk_count": len(risks),
-        "has_priority": bool(opp),
+        "sell_count": len(sell_items),
+        "buy_count": len(buy_items),
+        "risk_count": len(sell_items),
+        "has_priority": bool(buy_items),
     }
 
 
-def send_telegram(bot_token: str, chat_id: str, text: str) -> Dict[str, Any]:
-    if not bot_token or not chat_id:
-        return {"ok": False, "error": "Telegram Bot-Token oder Chat-ID fehlt."}
-    url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
+def send_pushover(
+    api_token: str,
+    user_key: str,
+    title: str,
+    message: str,
+    *,
+    url: str = "",
+    url_title: str = "",
+    device: str = "",
+    priority: int = 0,
+) -> Dict[str, Any]:
+    """Sendet eine Pushover-Nachricht ueber die offizielle Messages API v1."""
+    token = (api_token or "").strip()
+    user = (user_key or "").strip()
+    if not token or not user:
+        return {"ok": False, "error": "Pushover API-Token oder User-Key fehlt."}
+
+    prio = max(-2, min(1, int(priority)))
+    form_data: Dict[str, str] = {
+        "token": token,
+        "user": user,
+        "title": (title or "Stonkarr")[:250],
+        "message": (message or "Stonkarr Benachrichtigung")[:1024],
+        "priority": str(prio),
+    }
+    if url:
+        form_data["url"] = url[:512]
+        if url_title:
+            form_data["url_title"] = url_title[:100]
+    if (device or "").strip():
+        form_data["device"] = device.strip()
+
+    encoded = urllib.parse.urlencode(form_data).encode("utf-8")
     resp = fetch_url(
-        url,
+        PUSHOVER_API_URL,
         method="POST",
-        json_body={"chat_id": chat_id, "text": text[:4000], "disable_web_page_preview": True},
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        raw_body=encoded,
         timeout=12.0,
     )
     if resp.status == 200:
-        data = resp.json()
-        msg_id = str((data.get("result") or {}).get("message_id", ""))
-        return {"ok": True, "external_id": msg_id}
-    return {"ok": False, "error": f"HTTP {resp.status}: {resp.text()[:180]}"}
-
-
-def send_ntfy(base_url: str, topic: str, title: str, text: str, *, token: str = "", allow_private: bool = False) -> Dict[str, Any]:
-    clean_base = (base_url or "https://ntfy.sh").strip().rstrip("/")
-    clean_topic = (topic or "").strip().lstrip("/")
-    if not clean_topic:
-        return {"ok": False, "error": "ntfy Topic fehlt."}
-    url = f"{clean_base}/{clean_topic}"
-    headers: Dict[str, str] = {
-        "Title": title[:180],
-        "Content-Type": "text/plain; charset=utf-8",
-    }
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    resp = fetch_url(
-        url,
-        method="POST",
-        headers=headers,
-        raw_body=text[:3800].encode("utf-8"),
-        timeout=12.0,
-        allow_private=allow_private,
-    )
-    if 200 <= resp.status < 300:
         ext_id = ""
         try:
-            ext_id = str(resp.json().get("id", ""))
+            data = resp.json()
+            ext_id = str(data.get("request", ""))
+            if int(data.get("status", 0)) != 1:
+                errs = ", ".join(str(e) for e in (data.get("errors") or []))
+                return {"ok": False, "error": f"Pushover lehnte Anfrage ab: {errs or resp.text()[:180]}"}
         except Exception:
             pass
         return {"ok": True, "external_id": ext_id}
-    return {"ok": False, "error": f"HTTP {resp.status}: {resp.text()[:180]}"}
 
-
-def send_discord(webhook_url: str, text: str) -> Dict[str, Any]:
-    if not webhook_url:
-        return {"ok": False, "error": "Discord Webhook-URL fehlt."}
-    resp = fetch_url(webhook_url, method="POST", json_body={"content": text[:1950]}, timeout=12.0)
-    if 200 <= resp.status < 300:
-        return {"ok": True, "external_id": ""}
-    return {"ok": False, "error": f"HTTP {resp.status}: {resp.text()[:180]}"}
-
-
-def send_generic_webhook(url: str, payload: Dict[str, Any], *, bearer_token: str = "", allow_private: bool = False) -> Dict[str, Any]:
-    if not url:
-        return {"ok": False, "error": "Webhook-URL fehlt."}
-    headers = {"Authorization": f"Bearer {bearer_token}"} if bearer_token else None
-    resp = fetch_url(url, method="POST", headers=headers, json_body=payload, timeout=12.0, allow_private=allow_private)
-    if 200 <= resp.status < 300:
-        return {"ok": True, "external_id": ""}
-    return {"ok": False, "error": f"HTTP {resp.status}: {resp.text()[:180]}"}
+    err_detail = resp.text()[:180]
+    try:
+        data = resp.json()
+        if data.get("errors"):
+            err_detail = ", ".join(str(e) for e in data["errors"])
+    except Exception:
+        pass
+    return {"ok": False, "error": f"HTTP {resp.status}: {err_detail}"}
 
 
 def dispatch_report_notifications(
@@ -155,65 +277,63 @@ def dispatch_report_notifications(
     run: Dict[str, Any],
     *,
     force_test: bool = False,
+    base_url_override: str = "",
 ) -> List[Dict[str, Any]]:
-    """Versendet die Kurzfassung ueber alle aktivierten Kanaele (idempotent per run_id+channel)."""
+    """Versendet die Pushover-Kurzfassung (idempotent per run_id)."""
     settings = db.get_settings()
     if not force_test and not settings.get("notifications_enabled"):
         return []
 
-    digest = format_daily_digest(run)
+    base_url = _resolve_base_url(settings, explicit_url=base_url_override)
+    digest = format_daily_digest(run, external_url=base_url)
+
     if not force_test and settings.get("notify_mode") == "actionable_only" and not digest["actionable"]:
         return []
 
     run_id: Optional[int] = run.get("id")
-    allow_priv = bool(settings.get("allow_private_notify_hosts", False))
-    results: List[Dict[str, Any]] = []
+    if not force_test and run_id is not None and db.has_sent_notification(run_id, "pushover"):
+        return []
 
-    channels_to_try = []
-    if settings.get("notify_telegram_enabled"):
-        channels_to_try.append("telegram")
-    if settings.get("notify_ntfy_enabled"):
-        channels_to_try.append("ntfy")
-    if settings.get("notify_discord_enabled"):
-        channels_to_try.append("discord")
-    if settings.get("notify_webhook_enabled"):
-        channels_to_try.append("webhook")
+    base_prio = int(settings.get("pushover_priority", 0))
+    if digest["actionable"] and bool(settings.get("pushover_high_priority_on_action", True)):
+        prio = max(base_prio, 1)
+    else:
+        prio = base_prio
 
-    for ch in channels_to_try:
-        if not force_test and run_id is not None and db.has_sent_notification(run_id, ch):
-            continue
-        try:
-            if ch == "telegram":
-                res = send_telegram(secrets.get("telegram_bot_token"), str(settings.get("telegram_chat_id", "")), digest["text"])
-            elif ch == "ntfy":
-                res = send_ntfy(
-                    str(settings.get("ntfy_url", "https://ntfy.sh")),
-                    str(settings.get("ntfy_topic", "")),
-                    digest["title"],
-                    digest["text"],
-                    token=secrets.get("ntfy_token"),
-                    allow_private=allow_priv,
-                )
-            elif ch == "discord":
-                res = send_discord(secrets.get("discord_webhook_url"), digest["text"])
-            else:
-                res = send_generic_webhook(
-                    str(settings.get("webhook_url", "")),
-                    digest,
-                    bearer_token=secrets.get("webhook_bearer_token"),
-                    allow_private=allow_priv,
-                )
-        except Exception as exc:
-            res = {"ok": False, "error": str(exc)}
-
-        entry = db.record_notification(
-            run_id=run_id,
-            channel=ch,
-            status="sent" if res.get("ok") else "error",
-            message_preview=digest["title"],
-            error_message="" if res.get("ok") else str(res.get("error", "")),
-            external_id=str(res.get("external_id", "")),
+    try:
+        res = send_pushover(
+            secrets.get("pushover_api_token"),
+            secrets.get("pushover_user_key"),
+            digest["title"],
+            digest["text"],
+            url=digest["url"],
+            url_title=digest["url_title"],
+            device=str(settings.get("pushover_device", "")),
+            priority=prio,
         )
-        results.append(entry)
+    except Exception as exc:
+        res = {"ok": False, "error": str(exc)}
 
-    return results
+    status = "sent" if res.get("ok") else "error"
+    err = "" if res.get("ok") else secrets.redact_text(str(res.get("error", "Unbekannter Fehler")))
+    preview = f"{digest['title']} | {digest['text'][:160]}"
+    if digest["url"]:
+        preview += f" -> {digest['url']}"
+
+    db.record_notification(
+        run_id=run_id,
+        channel="pushover",
+        status=status,
+        message_preview=preview[:300],
+        external_id=str(res.get("external_id", "")),
+        error_message=err,
+    )
+    return [
+        {
+            "channel": "pushover",
+            "status": status,
+            "error": err,
+            "url": digest["url"],
+            "title": digest["title"],
+        }
+    ]
