@@ -83,7 +83,7 @@ if not stdlib:
     # Python 3.9 Fallback-Allowlist fuer die genutzte Standardbibliothek
     stdlib = {
         "__future__", "argparse", "base64", "calendar", "collections", "contextlib",
-        "dataclasses", "datetime", "email", "functools", "hashlib", "hmac", "html",
+        "csv", "dataclasses", "datetime", "email", "functools", "hashlib", "hmac", "html",
         "http", "io", "ipaddress", "itertools", "json", "logging", "math",
         "mimetypes", "os", "pathlib", "re", "secrets", "shutil", "signal", "socket",
         "sqlite3", "ssl", "statistics", "sys", "tempfile", "threading", "time",
@@ -183,9 +183,9 @@ cmd_image_test() {
   }
   trap cleanup EXIT
 
-  mkdir -p "$SMOKE_TMP_DIR/data" "$SMOKE_TMP_DIR/secrets"
+  mkdir -p "$SMOKE_TMP_DIR/data" "$SMOKE_TMP_DIR/secrets" "$SMOKE_TMP_DIR/import"
   # Container laeuft als Unraid-UID 99:100 (nobody:users)
-  chmod 777 "$SMOKE_TMP_DIR/data" "$SMOKE_TMP_DIR/secrets"
+  chmod 777 "$SMOKE_TMP_DIR/data" "$SMOKE_TMP_DIR/secrets" "$SMOKE_TMP_DIR/import"
 
   echo "[dev] Starte Container #1 (${SMOKE_C1}) auf 127.0.0.1:${test_port} ..."
   "$SMOKE_RUNTIME" run -d \
@@ -195,6 +195,7 @@ cmd_image_test() {
     -e REQUIRE_AUTH=0 \
     -v "$SMOKE_TMP_DIR/data:/data" \
     -v "$SMOKE_TMP_DIR/secrets:/secrets" \
+    -v "$SMOKE_TMP_DIR/import:/import" \
     "$image_tag" >/dev/null
 
   SMOKE_URL="http://127.0.0.1:${test_port}" "$PY" - <<'PYEOF'
@@ -263,6 +264,7 @@ PYEOF
     -e REQUIRE_AUTH=0 \
     -v "$SMOKE_TMP_DIR/data:/data" \
     -v "$SMOKE_TMP_DIR/secrets:/secrets" \
+    -v "$SMOKE_TMP_DIR/import:/import" \
     "$image_tag" >/dev/null
 
   SMOKE_URL="http://127.0.0.1:${test_port}" "$PY" - <<'PYEOF'

@@ -23,6 +23,87 @@ function safeUrl(url) {
   return u.startsWith("https://") || u.startsWith("http://") ? u : "#";
 }
 
+function pad2(n) {
+  return String(n).padStart(2, "0");
+}
+
+function getAppTimezone() {
+  return (state.data && state.data.settings && state.data.settings.schedule_timezone) || "Europe/Berlin";
+}
+
+function fmtDate(value) {
+  const s = String(value || "").trim();
+  if (!s) return "-";
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (m) return `${m[3]}-${m[2]}-${m[1]}`;
+  const d = new Date(s);
+  if (Number.isNaN(d.getTime())) return s;
+  try {
+    const parts = new Intl.DateTimeFormat("en-GB", {
+      timeZone: getAppTimezone(),
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+    }).formatToParts(d);
+    const get = (t) => (parts.find((p) => p.type === t) || {}).value || "";
+    return `${get("day")}-${get("month")}-${get("year")}`;
+  } catch {
+    return `${pad2(d.getDate())}-${pad2(d.getMonth() + 1)}-${d.getFullYear()}`;
+  }
+}
+
+function fmtDateTime(value) {
+  const s = String(value || "").trim();
+  if (!s) return "-";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return fmtDate(s);
+  const d = new Date(s);
+  if (Number.isNaN(d.getTime())) return s;
+  try {
+    const parts = new Intl.DateTimeFormat("en-GB", {
+      timeZone: getAppTimezone(),
+      hour: "2-digit",
+      minute: "2-digit",
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+      hour12: false,
+      hourCycle: "h23",
+    }).formatToParts(d);
+    const get = (t) => (parts.find((p) => p.type === t) || {}).value || "";
+    const hh = get("hour") === "24" ? "00" : get("hour");
+    return `${hh}:${get("minute")} ${get("day")}-${get("month")}-${get("year")}`;
+  } catch {
+    return `${pad2(d.getHours())}:${pad2(d.getMinutes())} ${pad2(d.getDate())}-${pad2(d.getMonth() + 1)}-${d.getFullYear()}`;
+  }
+}
+
+function syncThemeButtons() {
+  const isLight = document.documentElement.getAttribute("data-theme") === "light";
+  const label = isLight ? "Dark" : "Light";
+  ["btn-theme-toggle", "btn-auth-theme"].forEach((id) => {
+    const btn = document.getElementById(id);
+    if (btn) btn.textContent = label;
+  });
+}
+
+function toggleTheme() {
+  const isLight = document.documentElement.getAttribute("data-theme") === "light";
+  if (isLight) {
+    document.documentElement.removeAttribute("data-theme");
+    try { localStorage.setItem("stonkarr_theme", "dark"); } catch {}
+  } else {
+    document.documentElement.setAttribute("data-theme", "light");
+    try { localStorage.setItem("stonkarr_theme", "light"); } catch {}
+  }
+  syncThemeButtons();
+}
+
+["btn-theme-toggle", "btn-auth-theme"].forEach((id) => {
+  const btn = document.getElementById(id);
+  if (btn) btn.addEventListener("click", toggleTheme);
+});
+syncThemeButtons();
+
 let toastTimer = null;
 function showToast(message, isError = false) {
   const el = document.getElementById("toast");
@@ -182,7 +263,7 @@ function renderHeader() {
 
   document.getElementById("env-badge").textContent = d.demo_mode ? "DEMO" : `v${d.version}`;
   document.getElementById("scheduler-subtitle").textContent = sched.enabled && !d.demo_mode
-    ? `Naechster automatischer Boersentags-Lauf: ${sched.next_run_local || "-"} (${sched.timezone})`
+    ? `Naechster Boersentags-Lauf: ${fmtDateTime(sched.next_run_local)} (${sched.timezone})`
     : "Automatischer Zeitplan pausiert (Demo-Modus oder deaktiviert)";
 
   const logoutBtn = d.auth && d.auth.require_auth
@@ -220,14 +301,14 @@ function renderRunsList() {
     const active = r.id === state.selectedRunId ? " active" : "";
     const trig = r.trigger_source === "scheduled" ? '<span class="badge badge-ok">Auto</span>' : "";
     const mode = r.mode === "live" ? '<span class="badge badge-info">LIVE</span>' : '<span class="badge badge-muted">DEMO</span>';
-    const ts = (r.created_at || "").replace("T", " ").replace("Z", " UTC");
+    const ts = fmtDateTime(r.created_at);
     return `
       <button class="run-item${active}" data-run-id="${r.id}" type="button">
         <div class="run-item-top">
           <span>#${r.id} ${mode} ${trig}</span>
           ${statusBadge(r.status)}
         </div>
-        <div class="muted small">${esc(ts)}</div>
+        <div class="muted small mono">${esc(ts)}</div>
         <div class="muted small">${r.stocks_count} Aktien · ${r.evidence_count} Belege</div>
       </button>
     `;
@@ -275,14 +356,14 @@ function renderCurrentRun() {
   const macro = run.macro || {};
   const diag = (run.evidence && run.evidence.diagnostics) || {};
 
-  const fxUsd = macro.eur_fx && macro.eur_fx.USD ? `EUR/USD: ${macro.eur_fx.USD} (${macro.eur_fx_date || "-"})` : "FX: n/v";
+  const fxUsd = macro.eur_fx && macro.eur_fx.USD ? `EUR/USD: ${macro.eur_fx.USD} (${fmtDate(macro.eur_fx_date)})` : "FX: n/v";
   const benchStr = Object.entries(macro.us_benchmarks || {}).map(([k, v]) => `${k} 5T: ${v.return_5d_pct ?? "-"}%`).join(" · ");
 
   document.getElementById("report-header-card").innerHTML = `
     <div class="stock-card-header">
       <div>
         <h2>Bericht #${run.id} ${run.mode === "live" ? '<span class="badge badge-info">LIVE</span>' : '<span class="badge badge-muted">DEMO</span>'} ${statusBadge(run.status)}</h2>
-        <div class="muted small">${esc(run.created_at)} · Modell: <code>${esc(run.model_used)}</code> · ${run.latency_ms} ms</div>
+        <div class="muted small mono">${esc(fmtDateTime(run.created_at))} · Modell: <code>${esc(run.model_used)}</code> · ${run.latency_ms} ms</div>
       </div>
       <div class="muted small" style="text-align:right">
         <div>Tokens: In ${run.input_tokens} · Out ${run.output_tokens} · Thinking ${run.thinking_tokens}</div>
@@ -327,14 +408,14 @@ function renderCurrentRun() {
   document.getElementById("fb-magnitude").checked = fb ? Boolean(fb.magnitude_realistic) : true;
   document.getElementById("fb-nohallu").checked = fb ? Boolean(fb.no_hallucinations) : true;
   document.getElementById("fb-notes").value = fb ? fb.notes : "";
-  document.getElementById("fb-saved-hint").textContent = fb ? `Gespeichert: ${fb.updated_at}` : "";
+  document.getElementById("fb-saved-hint").textContent = fb ? `Gespeichert: ${fmtDateTime(fb.updated_at)}` : "";
 
   const stocks = rep.stocks || [];
   document.getElementById("report-stocks").innerHTML = stocks.length
     ? stocks.map((st) => {
         const p = st.price_data || {};
         const priceLine = p.status === "ok"
-          ? `${esc(p.feed || p.provider)}: ${p.latest_close} ${esc(p.currency || "")} (${esc(p.latest_date || "")}) · 1T: ${p.return_1d_pct ?? "-"}% · 5T: ${p.return_5d_pct ?? "-"}% · 20T: ${p.return_20d_pct ?? "-"}%`
+          ? `${esc(p.feed || p.provider)}: ${p.latest_close} ${esc(p.currency || "")} (${esc(fmtDate(p.latest_date))}) · 1T: ${p.return_1d_pct ?? "-"}% · 5T: ${p.return_5d_pct ?? "-"}% · 20T: ${p.return_20d_pct ?? "-"}%`
           : `Kursbasis fehlt: ${esc(p.reason || "-")}`;
         const b = st.evidence_score_breakdown || {};
         const h5 = st.horizon_5d || {};
@@ -453,11 +534,11 @@ function renderJournal() {
         <tbody>
           ${rows.map((f) => {
             const outCell = f.outcome_return_pct !== null && f.outcome_return_pct !== undefined
-              ? `<strong>${f.outcome_return_pct > 0 ? "+" : ""}${f.outcome_return_pct} %</strong> (${f.outcome_price} am ${esc(f.outcome_date)}) ${f.outcome_hit === 1 ? '<span class="badge badge-ok">Treffer</span>' : (f.outcome_hit === 0 ? '<span class="badge badge-error">Fehl</span>' : "")}`
+              ? `<strong>${f.outcome_return_pct > 0 ? "+" : ""}${f.outcome_return_pct} %</strong> (${f.outcome_price} am ${esc(fmtDate(f.outcome_date))}) ${f.outcome_hit === 1 ? '<span class="badge badge-ok">Treffer</span>' : (f.outcome_hit === 0 ? '<span class="badge badge-error">Fehl</span>' : "")}`
               : `<span class="muted">ausstehend</span>`;
             return `
               <tr>
-                <td class="small">${esc(String(f.created_at || "").slice(0, 10))} <span class="badge badge-muted">${esc(f.run_mode)}</span></td>
+                <td class="small mono">${esc(fmtDateTime(f.created_at))} <span class="badge badge-muted">${esc(f.run_mode)}</span></td>
                 <td><strong>${esc(f.symbol)}</strong></td>
                 <td>${f.horizon_days}T</td>
                 <td>${statusBadge(f.direction)}</td>
@@ -486,14 +567,24 @@ function renderStocks() {
   const cls = eodOnly > cap ? "over" : (pct >= 80 ? "warn" : "");
 
   document.getElementById("stocks-budget-card").innerHTML = `
+    <div class="eyebrow">API-Kontingent</div>
     <h3>Gratis-Kontingent-Vorschau</h3>
     <div class="small">
       <strong>${proj.enabled_total_stocks || 0} aktive Aktien</strong> (${proj.enabled_us_stocks || 0} gratis via Alpaca · ${proj.enabled_non_us_stocks || 0} via EODHD) ·
       EUR/USD ueber Frankfurter/EZB spart 2 Einheiten/Tag.
     </div>
     <div class="budget-bar-bg"><div class="budget-bar-fill ${cls}" style="width:${pct}%"></div></div>
-    <div class="muted small">EODHD-Bedarf inkl. 3 neue Ideen: <strong>${eodOnly} / ${cap} Einheiten/Tag</strong></div>
+    <div class="muted small mono">EODHD-Bedarf inkl. 3 neue Ideen: <strong>${eodOnly} / ${cap} Einheiten/Tag</strong></div>
   `;
+
+  // Trade Republic Import Panel
+  document.getElementById("import-dir-path").textContent = d.import_dir || "/import";
+  const trOn = d.settings && d.settings.tr_import_enabled !== false && !d.demo_mode;
+  document.getElementById("import-status-badge").textContent = trOn ? "Watcher aktiv (10 s)" : "Watcher pausiert";
+  const history = d.import_history || [];
+  document.getElementById("import-history-wrap").innerHTML = history.length
+    ? `<div class="small muted">Letzter Import (<span class="mono">${esc(fmtDateTime(history[0].created_at))}</span>): ${statusBadge(history[0].status)} ${esc(history[0].summary)} ${history[0].error_message ? `<span class="badge badge-error">${esc(history[0].error_message)}</span>` : ""}</div>`
+    : `<div class="small muted">Noch kein CSV-Import durchgefuehrt.</div>`;
 
   document.getElementById("stocks-table-wrap").innerHTML = `
     <table>
@@ -631,14 +722,17 @@ function renderSettings() {
   const extInput = document.getElementById("set-external-base-url");
   extInput.value = s.external_base_url || "";
   extInput.placeholder = d.external_base_url || window.location.origin;
+  document.getElementById("set-tr-import-enabled").checked = s.tr_import_enabled !== false;
+  document.getElementById("set-tr-disable-sold").checked = s.tr_import_disable_sold !== false;
+  document.getElementById("set-tr-include-funds").checked = Boolean(s.tr_import_include_funds);
 
   const outbox = d.notifications || [];
   document.getElementById("outbox-table-wrap").innerHTML = outbox.length
     ? `
       <table>
-        <thead><tr><th>Zeit</th><th>Kanal</th><th>Status</th><th>Nachricht / Fehler</th></tr></thead>
+        <thead><tr><th>Zeit (24h)</th><th>Kanal</th><th>Status</th><th>Nachricht / Fehler</th></tr></thead>
         <tbody>
-          ${outbox.map((n) => `<tr><td class="small">${esc(n.created_at)}</td><td><code>${esc(n.channel)}</code></td><td>${statusBadge(n.status)}</td><td class="small">${esc(n.message_preview)} ${n.error_message ? `<span class="badge badge-error">${esc(n.error_message)}</span>` : ""}</td></tr>`).join("")}
+          ${outbox.map((n) => `<tr><td class="small mono">${esc(fmtDateTime(n.created_at))}</td><td><code>${esc(n.channel)}</code></td><td>${statusBadge(n.status)}</td><td class="small">${esc(n.message_preview)} ${n.error_message ? `<span class="badge badge-error">${esc(n.error_message)}</span>` : ""}</td></tr>`).join("")}
         </tbody>
       </table>
     `
@@ -654,14 +748,16 @@ function renderOps() {
   const sched = d.scheduler || {};
   document.getElementById("ops-status-cards").innerHTML = `
     <div class="card">
+      <div class="eyebrow">System</div>
       <h3>Container &amp; Version</h3>
       <div class="small">Version: <strong>v${esc(d.version)}</strong> · Build: <code>${esc(d.build_sha)}</code> · DB-Schema: <strong>v${d.schema_version}</strong></div>
-      <div class="small mt-sm">Umgebung: <code>${esc(d.app_env)}</code> · Auth aktiv: <strong>${d.auth && d.auth.require_auth ? "Ja" : "Nein (Lokal)"}</strong></div>
+      <div class="small mt-sm">Umgebung: <code>${esc(d.app_env)}</code> · Auth aktiv: <strong>${d.auth && d.auth.require_auth ? "Ja" : "Nein (Lokal)"}</strong> · Import: <code>${esc(d.import_dir || "/import")}</code></div>
     </div>
     <div class="card">
+      <div class="eyebrow">Automatik</div>
       <h3>Scheduler &amp; Auto-Backup</h3>
-      <div class="small">Hintergrund-Scheduler: ${sched.running ? '<span class="badge badge-ok">Laeuft</span>' : '<span class="badge badge-warn">Aus</span>'} · Naechster Lauf: <strong>${esc(sched.next_run_local || "-")}</strong></div>
-      <div class="small mt-sm">Letztes Auto-Backup: <strong>${esc(sched.last_backup_date || "beim naechsten Tick")}</strong> ${sched.last_error ? `<span class="badge badge-error">${esc(sched.last_error)}</span>` : ""}</div>
+      <div class="small">Hintergrund-Scheduler: ${sched.running ? '<span class="badge badge-ok">Laeuft</span>' : '<span class="badge badge-warn">Aus</span>'} · Naechster Lauf: <strong class="mono">${esc(fmtDateTime(sched.next_run_local))}</strong></div>
+      <div class="small mt-sm">Letztes Auto-Backup: <strong class="mono">${esc(sched.last_backup_date ? fmtDate(sched.last_backup_date) : "beim naechsten Tick")}</strong> ${sched.last_error ? `<span class="badge badge-error">${esc(sched.last_error)}</span>` : ""}</div>
     </div>
   `;
 
@@ -670,7 +766,7 @@ function renderOps() {
     ? `
       <table>
         <thead><tr><th>Anbieter</th><th>Status</th><th>Latenz</th><th>Zusammenfassung</th></tr></thead>
-        <tbody>${checks.map((c) => `<tr><td><code>${esc(c.provider)}</code></td><td>${statusBadge(c.status)}</td><td class="small">${c.latency_ms} ms</td><td class="small">${esc(c.summary)}</td></tr>`).join("")}</tbody>
+        <tbody>${checks.map((c) => `<tr><td><code>${esc(c.provider)}</code></td><td>${statusBadge(c.status)}</td><td class="small mono">${c.latency_ms} ms</td><td class="small">${esc(c.summary)}</td></tr>`).join("")}</tbody>
       </table>
     `
     : `<p class="muted small">Noch kein Anbieter-Check ausgefuehrt.</p>`;
@@ -679,8 +775,8 @@ function renderOps() {
   document.getElementById("backups-table-wrap").innerHTML = backups.length
     ? `
       <table>
-        <thead><tr><th>Datei</th><th>Groesse</th><th>Erstellt (UTC)</th></tr></thead>
-        <tbody>${backups.map((b) => `<tr><td><code>${esc(b.filename)}</code></td><td class="small">${Math.round(b.size_bytes / 1024)} KiB</td><td class="small">${esc(b.modified_at)}</td></tr>`).join("")}</tbody>
+        <thead><tr><th>Datei</th><th>Groesse</th><th>Erstellt (24h)</th></tr></thead>
+        <tbody>${backups.map((b) => `<tr><td><code>${esc(b.filename)}</code></td><td class="small mono">${Math.round(b.size_bytes / 1024)} KiB</td><td class="small mono">${esc(fmtDateTime(b.modified_at))}</td></tr>`).join("")}</tbody>
       </table>
     `
     : `<p class="muted small">Noch keine Backups vorhanden.</p>`;
@@ -867,6 +963,11 @@ document.getElementById("secrets-form").addEventListener("submit", async (e) => 
 
 document.getElementById("settings-form").addEventListener("submit", async (e) => {
   e.preventDefault();
+  const timeVal = document.getElementById("set-time").value.trim();
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(timeVal)) {
+    showToast("Bitte Uhrzeit im 24h-Format HH:MM eingeben (z. B. 17:15 oder 07:30).", true);
+    return;
+  }
   try {
     await api("/api/v1/settings", {
       method: "POST",
@@ -874,7 +975,7 @@ document.getElementById("settings-form").addEventListener("submit", async (e) =>
         scheduler_enabled: document.getElementById("set-sched-enabled").checked,
         schedule_preset: document.getElementById("set-preset").value,
         schedule_timezone: document.getElementById("set-tz").value.trim(),
-        schedule_time_hhmm: document.getElementById("set-time").value.trim(),
+        schedule_time_hhmm: timeVal,
         gemini_model: document.getElementById("set-model").value.trim(),
         gemini_fallback_model: document.getElementById("set-fallback-model").value.trim(),
         gemini_thinking_level: document.getElementById("set-thinking").value,
@@ -886,12 +987,53 @@ document.getElementById("settings-form").addEventListener("submit", async (e) =>
         pushover_priority: Number(document.getElementById("set-pushover-priority").value),
         pushover_high_priority_on_action: document.getElementById("set-pushover-high-action").checked,
         external_base_url: document.getElementById("set-external-base-url").value.trim(),
+        tr_import_enabled: document.getElementById("set-tr-import-enabled").checked,
+        tr_import_disable_sold: document.getElementById("set-tr-disable-sold").checked,
+        tr_import_include_funds: document.getElementById("set-tr-include-funds").checked,
       }),
     });
     await loadState();
     showToast("Einstellungen gespeichert.");
   } catch (err) {
     showToast(`Fehler: ${err.message}`, true);
+  }
+});
+
+document.getElementById("btn-scan-import").addEventListener("click", async () => {
+  const btn = document.getElementById("btn-scan-import");
+  btn.disabled = true;
+  try {
+    const res = await api("/api/v1/import/scan", { method: "POST", body: "{}" });
+    await loadState();
+    if (res.processed_files > 0) {
+      const first = res.results[0];
+      showToast(first.ok ? first.summary : `Import-Fehler: ${first.error}`, !first.ok);
+    } else {
+      showToast("Keine CSV-Datei im Watch-Ordner gefunden.");
+    }
+  } catch (err) {
+    showToast(`Import-Scan Fehler: ${err.message}`, true);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+document.getElementById("tr-csv-file").addEventListener("change", async (e) => {
+  const input = e.target;
+  const file = input.files && input.files[0];
+  if (!file) return;
+  try {
+    const csvText = await file.text();
+    const res = await api("/api/v1/import/csv", {
+      method: "POST",
+      body: JSON.stringify({ csv_text: csvText, filename: file.name }),
+    });
+    await loadState();
+    showToast(res.summary || "CSV erfolgreich importiert.");
+  } catch (err) {
+    showToast(`CSV-Import Fehler: ${err.message}`, true);
+  } finally {
+    input.value = "";
   }
 });
 

@@ -747,6 +747,54 @@ class AppDatabase:
             row = conn.execute("SELECT * FROM run_feedback WHERE run_id = ?", (run_id,)).fetchone()
             return dict(row)
 
+    # --- Trade-Republic CSV-Import-Protokoll (strikt datensparsam, ohne Euro/Stueckzahlen/IBAN) ---
+
+    def record_import_event(
+        self,
+        *,
+        source_label: str,
+        status: str,
+        added_count: int = 0,
+        updated_count: int = 0,
+        disabled_count: int = 0,
+        ignored_funds_count: int = 0,
+        active_symbols: Optional[List[str]] = None,
+        sold_symbols: Optional[List[str]] = None,
+        summary: str = "",
+        error_message: str = "",
+    ) -> Dict[str, Any]:
+        now = utc_now_iso()
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO import_history (
+                    created_at, source_label, status,
+                    added_count, updated_count, disabled_count, ignored_funds_count,
+                    active_symbols_json, sold_symbols_json, summary, error_message
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    now,
+                    source_label[:120],
+                    status,
+                    int(added_count),
+                    int(updated_count),
+                    int(disabled_count),
+                    int(ignored_funds_count),
+                    json.dumps(active_symbols or [], ensure_ascii=False),
+                    json.dumps(sold_symbols or [], ensure_ascii=False),
+                    summary[:400],
+                    error_message[:400],
+                ),
+            )
+            row = conn.execute("SELECT * FROM import_history WHERE id = ?", (cur.lastrowid,)).fetchone()
+            return _hydrate_import_event(row)
+
+    def list_import_history(self, limit: int = 15) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM import_history ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+            return [_hydrate_import_event(r) for r in rows]
+
     # --- Backups ---
 
     def create_backup(self, tag: str = "manual") -> Dict[str, Any]:
@@ -769,6 +817,16 @@ class AppDatabase:
             }
             for f in files[:30]
         ]
+
+
+def _hydrate_import_event(row: sqlite3.Row) -> Dict[str, Any]:
+    data = dict(row)
+    for col, key in (("active_symbols_json", "active_symbols"), ("sold_symbols_json", "sold_symbols")):
+        try:
+            data[key] = json.loads(data.pop(col, "[]"))
+        except Exception:
+            data[key] = []
+    return data
 
 
 def _hydrate_check(row: sqlite3.Row) -> Dict[str, Any]:

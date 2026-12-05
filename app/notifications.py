@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import urllib.parse
 from typing import Any, Dict, List, Optional, Set
+from zoneinfo import ZoneInfo
 
 from .config import EXTERNAL_BASE_URL
 from .http_utils import fetch_url
@@ -11,6 +13,33 @@ from .secrets_store import SecretsStore
 from .storage import AppDatabase
 
 PUSHOVER_API_URL = "https://api.pushover.net/1/messages.json"
+
+
+def format_date_dmy(date_str: str) -> str:
+    """Formatiert YYYY-MM-DD in gut lesbares DD-MM-YYYY."""
+    s = (date_str or "").strip()
+    if len(s) >= 10 and s[4] == "-" and s[7] == "-":
+        return f"{s[8:10]}-{s[5:7]}-{s[0:4]}"
+    return s
+
+
+def format_datetime_24h(iso_str: str, tz_name: str = "Europe/Berlin") -> str:
+    """Formatiert ISO-Zeitstempel in 24h-Format HH:MM DD-MM-YYYY."""
+    raw = (iso_str or "").strip()
+    if not raw:
+        return ""
+    try:
+        parsed = dt.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=dt.timezone.utc)
+        try:
+            tz = ZoneInfo(tz_name or "Europe/Berlin")
+        except Exception:
+            tz = dt.timezone.utc
+        local_dt = parsed.astimezone(tz)
+        return local_dt.strftime("%H:%M %d-%m-%Y")
+    except Exception:
+        return format_date_dmy(raw)
 
 
 def _resolve_base_url(settings: Optional[Dict[str, Any]] = None, explicit_url: str = "") -> str:
@@ -43,17 +72,25 @@ def _short_reason(stock: Dict[str, Any]) -> str:
     return raw[:110] if raw else "Details im Bericht"
 
 
-def format_daily_digest(run: Dict[str, Any], *, external_url: str = EXTERNAL_BASE_URL) -> Dict[str, Any]:
+def format_daily_digest(
+    run: Dict[str, Any],
+    *,
+    external_url: str = EXTERNAL_BASE_URL,
+    tz_name: str = "Europe/Berlin",
+) -> Dict[str, Any]:
     """
     Erzeugt eine kompakte, handlungsorientierte Pushover-Nachricht (DailyReportV1).
     - Sofort sichtbar im Titel & oben im Text, wenn bei Positionen KAUF oder VERKAUF ansteht.
     - 'Halten' bekommt KEINE eigene Headline.
     - Klickbarer Deep-Link direkt auf den konkreten Analyselauf (/?run=<id>).
+    - Zeitangaben im 24h-Format HH:MM DD-MM-YYYY bzw. DD-MM-YYYY.
     - Enthaelt NIEMALS persoenliche Depotbetraege, Stueckzahlen, Gewichte oder Buy-ins!
     """
     rep = run.get("report") or {}
     run_id: Optional[int] = run.get("id")
-    run_date = run.get("run_date_local") or str(run.get("created_at", ""))[:10]
+    run_date_raw = run.get("run_date_local") or str(run.get("created_at", ""))[:10]
+    run_date_dmy = format_date_dmy(run_date_raw)
+    run_ts_24h = format_datetime_24h(str(run.get("created_at", "")), tz_name=tz_name) or run_date_dmy
     risks = rep.get("risk_warnings") or []
     opp = rep.get("daily_opportunity_priority")
     ideas = rep.get("new_ideas") or []
@@ -144,7 +181,7 @@ def format_daily_digest(run: Dict[str, Any], *, external_url: str = EXTERNAL_BAS
     if title_parts:
         title = "HANDELN: " + " | ".join(title_parts)
     else:
-        title = f"Stonkarr {run_date}: Kein Handlungsbedarf"
+        title = f"Stonkarr {run_date_dmy}: Kein Handlungsbedarf"
 
     if run.get("mode") == "demo":
         title = f"[DEMO] {title}"
@@ -165,7 +202,7 @@ def format_daily_digest(run: Dict[str, Any], *, external_url: str = EXTERNAL_BAS
             lines.append(f"• {item['symbol']} ({item['score']}/10, 5T {item['h5']}): {item['reason']}")
 
     if not actionable:
-        run_label = f"Lauf #{run_id} ({run_date})" if run_id is not None else f"Test ({run_date})"
+        run_label = f"Lauf #{run_id} ({run_ts_24h})" if run_id is not None else f"Test ({run_date_dmy})"
         lines.append(f"{run_label}: Kein sofortiger Handlungsbedarf bei deinen Positionen.")
 
     # Passive Positionen (Halten/Beobachten/Abwarten) kompakt ohne eigene 'Halten'-Headline
@@ -196,7 +233,7 @@ def format_daily_digest(run: Dict[str, Any], *, external_url: str = EXTERNAL_BAS
     return {
         "schema": "DailyReportV1",
         "run_id": run_id,
-        "date": run_date,
+        "date": run_date_dmy,
         "title": title[:250],
         "text": text,
         "url": run_url[:512],
@@ -285,7 +322,8 @@ def dispatch_report_notifications(
         return []
 
     base_url = _resolve_base_url(settings, explicit_url=base_url_override)
-    digest = format_daily_digest(run, external_url=base_url)
+    tz_name = str(settings.get("schedule_timezone", "Europe/Berlin"))
+    digest = format_daily_digest(run, external_url=base_url, tz_name=tz_name)
 
     if not force_test and settings.get("notify_mode") == "actionable_only" and not digest["actionable"]:
         return []

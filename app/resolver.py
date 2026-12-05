@@ -61,6 +61,43 @@ KNOWN_STOCK_MAPPINGS: Dict[str, Dict[str, str]] = {
     "AIR": {"market": "DE", "currency": "EUR", "alpaca_symbol": "", "eodhd_symbol": "AIR.XETRA", "sec_cik": "", "sector": "Luftfahrt / Ruestung", "gdelt_query": "Airbus"},
     "ALV": {"market": "DE", "currency": "EUR", "alpaca_symbol": "", "eodhd_symbol": "ALV.XETRA", "sec_cik": "", "sector": "Versicherung", "gdelt_query": "Allianz"},
     "DTE": {"market": "DE", "currency": "EUR", "alpaca_symbol": "", "eodhd_symbol": "DTE.XETRA", "sec_cik": "", "sector": "Telekommunikation", "gdelt_query": '"Deutsche Telekom"'},
+    "AMD": {"market": "US", "currency": "USD", "alpaca_symbol": "AMD", "eodhd_symbol": "AMD.US", "sec_cik": "0000002488", "sector": "Halbleiter", "gdelt_query": "AMD"},
+    "META": {"market": "US", "currency": "USD", "alpaca_symbol": "META", "eodhd_symbol": "META.US", "sec_cik": "0001326801", "sector": "Technologie", "gdelt_query": '"Meta Platforms"'},
+}
+
+KNOWN_ISIN_TO_KEY: Dict[str, str] = {
+    "JP3435000009": "SONY",
+    "US8356993076": "SONY",
+    "US3377381088": "FI",
+    "US5949724083": "MSTR",
+    "DK0062498333": "NVO",
+    "US6701002056": "NVO",
+    "US67066G1040": "NVDA",
+    "US5949181045": "MSFT",
+    "US0378331005": "AAPL",
+    "US0231351067": "AMZN",
+    "US02079K3059": "ABEA",
+    "US02079K1079": "ABEC",
+    "US88160R1014": "TSLA",
+    "US69608A1088": "PLTR",
+    "US5398301094": "LMT",
+    "NL0010273215": "ASML",
+    "KYG9830T1067": "3CP",
+    "CNE100000296": "BY6",
+    "AU000000DRO2": "DRH",
+    "DE0007030009": "RHM",
+    "DE000HAG0005": "HAG",
+    "DE000RENK730": "R3NK",
+    "DE000TUAG505": "TUI1",
+    "DE0007664039": "VOW3",
+    "DE0007164600": "SAP",
+    "DE0007236101": "SIE",
+    "DE0006231004": "IFX",
+    "NL0000235190": "AIR",
+    "DE0008404005": "ALV",
+    "DE0005557508": "DTE",
+    "US0079031078": "AMD",
+    "US30303M1027": "META",
 }
 
 KNOWN_NAME_TO_KEY: Dict[str, str] = {
@@ -90,6 +127,11 @@ KNOWN_NAME_TO_KEY: Dict[str, str] = {
     "airbus": "AIR",
     "siemens": "SIE",
     "infineon": "IFX",
+    "sap": "SAP",
+    "allianz": "ALV",
+    "deutsche telekom": "DTE",
+    "amd": "AMD",
+    "meta": "META",
 }
 
 
@@ -220,15 +262,31 @@ def resolve_stock_metadata(
     force_refresh: bool = False,
     user_agent: str = USER_AGENT,
 ) -> Dict[str, Any]:
-    """Ergaenzt Markt, Waehrung, Alpaca-, EODHD-Symbol, SEC CIK und News-Suchbegriff aus Symbol + Name."""
+    """Ergaenzt Markt, Waehrung, Alpaca-, EODHD-Symbol, SEC CIK und News-Suchbegriff aus Symbol/ISIN + Name."""
     out = dict(payload)
+    isin = str(out.get("isin", "")).strip().upper()
     symbol = str(out.get("symbol", "")).strip().upper()
     name = str(out.get("name", "")).strip()
+
+    # Falls ISIN bekannt ist und Symbol fehlt oder selbst eine 12-stellige ISIN ist -> sauberes Ticker-Symbol nutzen
+    if isin in KNOWN_ISIN_TO_KEY and (not symbol or symbol == isin or re.fullmatch(r"[A-Z]{2}[A-Z0-9]{10}", symbol)):
+        symbol = KNOWN_ISIN_TO_KEY[isin]
+        out["symbol"] = symbol
+    elif symbol in KNOWN_ISIN_TO_KEY:
+        isin = symbol
+        out["isin"] = isin
+        symbol = KNOWN_ISIN_TO_KEY[isin]
+        out["symbol"] = symbol
+
     if not symbol or not name:
         return out
 
     matched: Optional[Dict[str, str]] = KNOWN_STOCK_MAPPINGS.get(symbol)
     resolution_source = "known_mapping" if matched else ""
+    if not matched and isin in KNOWN_ISIN_TO_KEY:
+        mapped_sym = KNOWN_ISIN_TO_KEY[isin]
+        matched = KNOWN_STOCK_MAPPINGS.get(mapped_sym)
+        resolution_source = "known_isin_mapping"
     if not matched:
         norm_name = _normalize_company_name(name)
         for key_phrase, mapped_sym in KNOWN_NAME_TO_KEY.items():
@@ -248,18 +306,30 @@ def resolve_stock_metadata(
                 "sec_cik": sec_hit["cik"],
                 "gdelt_query": clean_news_query_from_name(name, symbol),
             }
+            if re.fullmatch(r"[A-Z]{2}[A-Z0-9]{10}", symbol):
+                out["symbol"] = sec_hit["ticker"]
+                symbol = sec_hit["ticker"]
             resolution_source = "sec_edgar_lookup"
 
     if not matched and allow_network and secrets is not None:
         e_key = secrets.get("eodhd_api_key")
         if e_key:
-            eod_hit = _lookup_eodhd_search(name, e_key) or _lookup_eodhd_search(symbol, e_key)
+            eod_hit = (
+                (_lookup_eodhd_search(isin, e_key) if isin else None)
+                or _lookup_eodhd_search(name, e_key)
+                or _lookup_eodhd_search(symbol, e_key)
+            )
             if eod_hit:
                 matched = {
                     **eod_hit,
                     "sec_cik": "",
                     "gdelt_query": clean_news_query_from_name(name, symbol),
                 }
+                if re.fullmatch(r"[A-Z]{2}[A-Z0-9]{10}", symbol):
+                    cand_sym = eod_hit.get("alpaca_symbol") or eod_hit.get("eodhd_symbol", "").split(".")[0]
+                    if cand_sym:
+                        out["symbol"] = cand_sym.upper()
+                        symbol = out["symbol"]
                 resolution_source = "eodhd_search"
 
     def _should_fill(field: str) -> bool:

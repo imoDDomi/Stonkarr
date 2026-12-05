@@ -9,10 +9,14 @@ from typing import Any, Dict, List
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
-# Im Docker-Container standardmaessig /data und /secrets; lokal .local/
+# Im Docker-Container standardmaessig /data, /secrets und /import; lokal .local/
 _default_local = PROJECT_ROOT / ".local"
 DATA_DIR = Path(os.environ.get("DATA_DIR", str(_default_local))).resolve()
 SECRETS_DIR = Path(os.environ.get("SECRETS_DIR", str(_default_local))).resolve()
+APP_ENV = os.environ.get("APP_ENV", "development").strip().lower()
+IMPORT_DIR = Path(
+    os.environ.get("IMPORT_DIR", "/import" if APP_ENV == "production" else str(_default_local / "import"))
+).resolve()
 BACKUPS_DIR = DATA_DIR / "backups"
 DB_PATH = DATA_DIR / "app.sqlite"
 LEGACY_SPIKE_DB_PATH = DATA_DIR / "spike.sqlite"
@@ -21,7 +25,6 @@ AUTH_PATH = SECRETS_DIR / "auth.json"
 SESSIONS_PATH = SECRETS_DIR / "sessions.json"
 SETUP_KEY_PATH = SECRETS_DIR / "setup_key.txt"
 
-APP_ENV = os.environ.get("APP_ENV", "development").strip().lower()
 DEMO_MODE = os.environ.get("DEMO_MODE", "0").strip().lower() in ("1", "true", "yes")
 REQUIRE_AUTH = os.environ.get("REQUIRE_AUTH", "1" if APP_ENV == "production" else "0").strip().lower() in (
     "1",
@@ -98,6 +101,10 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "pushover_high_priority_on_action": True,
     "external_base_url": "",
     "detected_base_url": "",
+    # Automatischer Trade-Republic-CSV-Import (/import)
+    "tr_import_enabled": True,
+    "tr_import_include_funds": False,
+    "tr_import_disable_sold": True,
     # Backups
     "backup_retention_count": 14,
 }

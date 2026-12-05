@@ -82,9 +82,12 @@ chown -R 99:100 /mnt/user/appdata/stonkarr
 - **Port:** Container `8080` -> Host `8088` (TCP)
 - **Path 1:** Container `/data` -> Host `/mnt/user/appdata/stonkarr/data` (RW)
 - **Path 2:** Container `/secrets` -> Host `/mnt/user/appdata/stonkarr/secrets` (RW)
+- **Path 3 (Trade-Republic CSV Auto-Import):** Container `/import` -> Host `/mnt/user/appdata/stonkarr/import` (RW)
 - **Variable 1:** `TZ` = `Europe/Berlin`
 - **Variable 2:** `REQUIRE_AUTH` = `1`
 - **Variable 3 (optional):** `EXTERNAL_BASE_URL` = z. B. `http://unraid.local:8088` oder deine VPN-URL
+
+> **Trade-Republic CSV Watch-Ordner (`/import`):** Sobald du deinen offiziellen Trade-Republic Transaktionsexport (*App -> Profil -> Kontoauszuege -> Transaktionsexport*) als `.csv` in `/mnt/user/appdata/stonkarr/import` ablegst, erkennt Stonkarr die Datei innerhalb von ca. 10 Sekunden, uebernimmt alle gehaltenen Aktien (deaktiviert komplett verkaufte Titel), verwirft saemtliche Euro-Betraege/Stueckzahlen/IBANs und **loescht die gesamte CSV-Datei sofort wieder**.
 
 > **Optional – bestehendes Depot vom Mac mitnehmen:** Wenn du deine schon getesteten Aktien vom Mac uebernehmen willst, kannst du vor dem ersten Container-Start deine lokale Datei `.local/spike.sqlite` nach `/mnt/user/appdata/stonkarr/data/spike.sqlite` kopieren (`chown 99:100 ...`). Beim allerersten Start importiert Stonkarr deine Aktienliste automatisch in die neue Produktionsdatenbank!
 

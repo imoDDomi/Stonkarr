@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import threading
+from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Set
 
 try:
@@ -11,9 +12,11 @@ try:
 except ImportError:  # Python < 3.9 Fallback
     ZoneInfo = None  # type: ignore[assignment]
 
+from .config import IMPORT_DIR
 from .providers import fetch_alpaca_bars, fetch_eodhd_eod
 from .secrets_store import SecretsStore
 from .storage import AppDatabase
+from .tr_importer import scan_import_directory
 
 
 def _easter_sunday(year: int) -> dt.date:
@@ -184,13 +187,17 @@ class DailyScheduler:
         run_callback: Callable[[str, str], Dict[str, Any]],
         *,
         demo_mode: bool = False,
-        poll_interval_seconds: float = 30.0,
+        poll_interval_seconds: float = 10.0,
+        import_dir: Path = IMPORT_DIR,
+        import_lock: Optional[threading.Lock] = None,
     ) -> None:
         self.db = db
         self.secrets = secrets
         self.run_callback = run_callback
         self.demo_mode = demo_mode
         self.poll_interval_seconds = poll_interval_seconds
+        self.import_dir = import_dir
+        self.import_lock = import_lock or threading.Lock()
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self.last_tick_at = ""
@@ -235,6 +242,23 @@ class DailyScheduler:
             return
 
         settings = self.db.get_settings()
+
+        # Automatischer Trade-Republic CSV Watch-Ordner (/import -> einlesen -> sofort loeschen)
+        if settings.get("tr_import_enabled", True):
+            if self.import_lock.acquire(blocking=False):
+                try:
+                    scan_import_directory(
+                        self.db,
+                        self.secrets,
+                        self.import_dir,
+                        allow_network=not self.demo_mode,
+                        min_file_age_seconds=1.0,
+                    )
+                except Exception as exc:
+                    self.last_error = f"Import-Fehler: {exc}"
+                finally:
+                    self.import_lock.release()
+
         # Taegliches automatisches SQLite-Online-Backup (Zero-Maintenance!)
         today_utc = now.strftime("%Y-%m-%d")
         if self.last_backup_date != today_utc:

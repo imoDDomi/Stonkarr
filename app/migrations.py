@@ -178,8 +178,30 @@ def _migration_v1_initial(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migration_v2_import_history(conn: sqlite3.Connection) -> None:
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS import_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            created_at TEXT NOT NULL,
+            source_label TEXT NOT NULL,
+            status TEXT NOT NULL,
+            added_count INTEGER NOT NULL DEFAULT 0,
+            updated_count INTEGER NOT NULL DEFAULT 0,
+            disabled_count INTEGER NOT NULL DEFAULT 0,
+            ignored_funds_count INTEGER NOT NULL DEFAULT 0,
+            active_symbols_json TEXT NOT NULL DEFAULT '[]',
+            sold_symbols_json TEXT NOT NULL DEFAULT '[]',
+            summary TEXT NOT NULL DEFAULT '',
+            error_message TEXT NOT NULL DEFAULT ''
+        );
+        """
+    )
+
+
 MIGRATIONS: List[Tuple[int, Callable[[sqlite3.Connection], None]]] = [
     (1, _migration_v1_initial),
+    (2, _migration_v2_import_history),
 ]
 
 

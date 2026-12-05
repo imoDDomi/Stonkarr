@@ -42,6 +42,7 @@ from app.scoring import validate_and_score_report
 from app.secrets_store import SecretsStore
 from app.server import AppContext, create_server
 from app.storage import AppDatabase
+from app.tr_importer import apply_tr_import, parse_trade_republic_csv, scan_import_directory
 
 
 class TestParsersAndFilters(unittest.TestCase):
@@ -528,6 +529,7 @@ class TestPersistenceAuthSchedulerNotifications(unittest.TestCase):
         hold_digest = format_daily_digest(hold_run, external_url="http://192.168.178.50:8088")
         self.assertFalse(hold_digest["actionable"])
         self.assertNotIn("halten", hold_digest["title"].lower())
+        self.assertIn("05-12-2026", hold_digest["title"])  # 24h / DD-MM-YYYY Format!
         self.assertNotIn("HALTEN:", hold_digest["text"].upper())
         self.assertEqual(hold_digest["url"], "http://192.168.178.50:8088/?run=43")
 
@@ -620,6 +622,72 @@ class TestPersistenceAuthSchedulerNotifications(unittest.TestCase):
             if format_daily_digest(saved)["actionable"]:
                 self.assertEqual(sent_calls[0][1]["priority"], 1)
 
+    def test_trade_republic_csv_parser_watch_folder_and_auto_delete(self) -> None:
+        # Exaktes Trade-Republic-Format (inkl. komplett gequoteter Zeilen, Teilzeitraum mit Dividende & Verkauf)
+        sample_tr_csv = "\n".join(
+            [
+                '"datetime,""date"",""account_type"",""category"",""type"",""asset_class"",""name"",""symbol"",""shares"",""price"",""amount"",""fee"",""tax"",""currency"",""original_amount"",""original_currency"",""fx_rate"",""description"",""transaction_id"",""counterparty_name"",""counterparty_iban"",""payment_reference"",""mcc_code"""',
+                '"2026-09-02T14:37:17.573Z,""2026-09-02"",""DEFAULT"",""TRADING"",""BUY"",""FUND"",""MSCI ACWI USD (Acc)"",""IE00B6R52259"",""4.5"",""100.0"",""-450.00"","""","""",""EUR"","""","""","""",""Savings plan execution"",""tx1"","""","""","""","""""',
+                '"2026-09-07T02:02:48Z,""2026-09-07"",""DEFAULT"",""CASH"",""TRANSFER_INBOUND"","""",""Max Mustermann"","""","""","""",""1000.00"","""","""",""EUR"","""","""","""",""Incoming transfer"",""tx2"",""Max Mustermann"",""DE89370400440532013000"","""","""""',
+                '"2026-11-09T16:35:53Z,""2026-11-09"",""DEFAULT"",""TRADING"",""SELL"",""STOCK"",""SAP"",""DE0007164600"",""-10.0"",""210.0"",""2100.00"",""-1.00"",""-100.00"",""EUR"","""","""","""",""Sell trade DE0007164600 SAP SE, quantity: 10"",""tx3"","""","""","""","""""',
+                '"2026-11-09T16:36:59Z,""2026-11-09"",""DEFAULT"",""TRADING"",""BUY"",""STOCK"",""NVIDIA"",""US67066G1040"",""12.0"",""150.0"",""-1800.00"",""-1.00"","""",""EUR"","""","""","""",""Buy trade US67066G1040 NVIDIA CORP., quantity: 12"",""tx4"","""","""","""","""""',
+                '"2026-11-12T14:53:14Z,""2026-11-12"",""DEFAULT"",""TRADING"",""BUY"",""STOCK"",""Rheinmetall"",""DE0007030009"",""5.0"",""750.0"",""-3750.00"",""-1.00"","""",""EUR"","""","""","""",""Buy trade DE0007030009 RHEINMETALL AG, quantity: 5"",""tx5"","""","""","""","""""',
+                '"2026-12-05T03:47:24Z,""2026-12-04"",""DEFAULT"",""CASH"",""DIVIDEND"",""STOCK"",""Sony"",""JP3435000009"",""50.0"","""",""9.50"","""",""-1.20"",""EUR"",""1600"",""JPY"",""0.006"",""Cash Dividend for ISIN JP3435000009"",""tx6"","""","""","""","""""',
+            ]
+        )
+
+        parsed = parse_trade_republic_csv(sample_tr_csv, include_funds=False)
+        active_isins = {i["isin"] for i in parsed["active_holdings"]}
+        sold_isins = {i["isin"] for i in parsed["sold_holdings"]}
+        self.assertEqual(active_isins, {"US67066G1040", "DE0007030009", "JP3435000009"})
+        self.assertEqual(sold_isins, {"DE0007164600"})
+        self.assertEqual(parsed["ignored_funds_count"], 1)
+        # Strikt datensparsam: keine Namen, IBANs, Euro-Betraege oder Stueckzahlen im Output!
+        parsed_json = json.dumps(parsed)
+        self.assertNotIn("Mustermann", parsed_json)
+        self.assertNotIn("DE89370400440532013000", parsed_json)
+        self.assertNotIn("3750", parsed_json)
+        self.assertNotIn("shares", parsed_json)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            imp_dir = root / "import"
+            imp_dir.mkdir()
+            db = AppDatabase(db_path=root / "app.sqlite", backups_dir=root / "backups", legacy_spike_db=None)
+            secrets = SecretsStore(path=root / "secrets.json")
+            # SAP vorher als aktiv anlegen -> muss durch SELL deaktiviert werden!
+            db.upsert_stock({"symbol": "SAP", "name": "SAP SE", "isin": "DE0007164600", "enabled": True})
+
+            csv_file = imp_dir / "tr_export.csv"
+            csv_file.write_text(sample_tr_csv, encoding="utf-8")
+            results = scan_import_directory(db, secrets, imp_dir, allow_network=False, min_file_age_seconds=0.0)
+            self.assertEqual(len(results), 1)
+            self.assertTrue(results[0]["ok"])
+            # Sicherheitsgarantie: CSV-Datei MUSS sofort geloescht worden sein!
+            self.assertFalse(csv_file.exists())
+
+            by_sym = {s["symbol"]: s for s in db.list_stocks()}
+            self.assertTrue(by_sym["NVDA"]["enabled"])
+            self.assertEqual(by_sym["NVDA"]["isin"], "US67066G1040")
+            self.assertTrue(by_sym["RHM"]["enabled"])
+            self.assertTrue(by_sym["SONY"]["enabled"])
+            self.assertEqual(by_sym["SONY"]["isin"], "JP3435000009")
+            self.assertFalse(by_sym["SAP"]["enabled"])  # Verkauft -> deaktiviert!
+
+            # Auch kaputte CSV im Watch-Ordner wird sofort geloescht
+            bad_csv = imp_dir / "broken.csv"
+            bad_csv.write_text("keine,gueltigen,spalten\n1,2,3\n", encoding="utf-8")
+            bad_res = scan_import_directory(db, secrets, imp_dir, allow_network=False, min_file_age_seconds=0.0)
+            self.assertEqual(len(bad_res), 1)
+            self.assertFalse(bad_res[0]["ok"])
+            self.assertFalse(bad_csv.exists())
+
+            # Import-Protokoll enthaelt keine privaten Daten
+            hist_blob = json.dumps(db.list_import_history())
+            self.assertNotIn("Mustermann", hist_blob)
+            self.assertNotIn("DE89370400440532013000", hist_blob)
+            self.assertNotIn("3750", hist_blob)
+
 
 class TestHTTPServerEndToEnd(unittest.TestCase):
     def test_full_auth_stock_demo_run_and_backup_flow(self) -> None:
@@ -628,7 +696,9 @@ class TestHTTPServerEndToEnd(unittest.TestCase):
             db = AppDatabase(db_path=root / "app.sqlite", backups_dir=root / "backups", legacy_spike_db=None)
             secrets = SecretsStore(path=root / "secrets.json")
             auth = AuthManager(auth_path=root / "auth.json", setup_key_path=root / "setup_key.txt", require_auth=True)
-            ctx = AppContext(db=db, secrets=secrets, auth=auth, demo_mode=False, start_scheduler=False)
+            imp_dir = root / "import"
+            imp_dir.mkdir()
+            ctx = AppContext(db=db, secrets=secrets, auth=auth, import_dir=imp_dir, demo_mode=False, start_scheduler=False)
             server, _ = create_server(host="127.0.0.1", port=0, ctx=ctx)
             port = server.server_address[1]
             t = threading.Thread(target=server.serve_forever, daemon=True)
@@ -775,7 +845,22 @@ class TestHTTPServerEndToEnd(unittest.TestCase):
                 self.assertEqual(len(pushed), 1)
                 self.assertEqual(pushed[0][1]["url"], f"http://192.168.178.50:8088/?run={run_data['id']}")
 
-                # 8. Manuelles Online-Backup via API
+                # 8. Trade-Republic CSV Watch-Ordner Scan via API (und sofortige Loeschung)
+                watch_csv = imp_dir / "auto.csv"
+                watch_csv.write_text(
+                    "datetime,date,account_type,category,type,asset_class,name,symbol,shares,price,amount,currency\n"
+                    "2026-12-01T10:00:00Z,2026-12-01,DEFAULT,TRADING,BUY,STOCK,Palantir,US69608A1088,5,60,-300,EUR\n",
+                    encoding="utf-8",
+                )
+                req_scan = urllib.request.Request(f"{base}/api/v1/import/scan", data=b"{}", headers=auth_headers, method="POST")
+                with urllib.request.urlopen(req_scan, timeout=5) as r:
+                    self.assertEqual(r.status, 200)
+                    scan_data = json.loads(r.read().decode("utf-8"))
+                    self.assertEqual(scan_data["processed_files"], 1)
+                    self.assertTrue(scan_data["results"][0]["ok"])
+                self.assertFalse(watch_csv.exists())
+
+                # 9. Manuelles Online-Backup via API
                 req_bk = urllib.request.Request(f"{base}/api/v1/backups", data=b"{}", headers=auth_headers, method="POST")
                 with urllib.request.urlopen(req_bk, timeout=5) as r:
                     self.assertEqual(r.status, 201)

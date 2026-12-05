@@ -11,6 +11,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     APP_ENV=production \
     DATA_DIR=/data \
     SECRETS_DIR=/secrets \
+    IMPORT_DIR=/import \
     TZ=Europe/Berlin \
     BUILD_SHA=${BUILD_SHA}
 
@@ -20,8 +21,8 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 # Unraid-kompatibler nicht-privilegierter Benutzer (UID 99 / GID 100 = nobody:users)
-RUN mkdir -p /opt/app /data /secrets \
-    && chown -R 99:100 /opt/app /data /secrets
+RUN mkdir -p /opt/app /data /secrets /import \
+    && chown -R 99:100 /opt/app /data /secrets /import
 
 WORKDIR /opt/app
 
@@ -32,7 +33,7 @@ USER 99:100
 
 EXPOSE 8080
 
-VOLUME ["/data", "/secrets"]
+VOLUME ["/data", "/secrets", "/import"]
 
 STOPSIGNAL SIGTERM
 

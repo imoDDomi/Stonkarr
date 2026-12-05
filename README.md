@@ -6,7 +6,8 @@ Self-hosted, wartungsarmer **Tages-Aktienassistent** (Einzelcontainer fuer Unrai
 
 ## Highlights
 - **Zero-Maintenance-Workflow:** Push/Merge auf `main` -> GitHub Actions fuehrt Tests & Container-Smoke-Test aus -> veroeffentlicht das getestete Image als `:sha-<commit>` & `:stable` auf GHCR -> Unraid aktualisiert nachts automatisch (*CA Auto Update Applications*).
-- **2-Feld-Aktienpflege:** Beim Anlegen oder Bearbeiten genuegen **Symbol + Name** – Markt, Waehrung, Alpaca-/EODHD-Ticker (inkl. Trade-Republic-ADR-Mapping wie `SON1 -> SONY`), SEC-CIK, Sektor und Suchanfrage werden automatisch ergaenzt.
+- **2-Feld-Aktienpflege & Trade-Republic CSV Watch-Ordner:** Beim manuellen Anlegen genuegen **Symbol + Name** – alternativ wirfst du einfach deinen offiziellen Trade-Republic Transaktionsexport in den gemappten `/import`-Ordner (Stonkarr aktualisiert automatisch alle gehaltenen/verkauften Aktien, verwirft alle Euro-Betraege/Stueckzahlen/IBANs und loescht die CSV sofort wieder).
+- **Modernes Dark-/Light-UI (Smartphone-ready):** Glassmorphism-Oberflaeche mit Signal-Gruen, umschaltbarem Dark/Light-Mode, durchgehendem 24h-Format (`HH:MM DD-MM-YYYY`) und klickbaren Pushover-Direktlinks auf den jeweiligen Lauf.
 - **Nachvollziehbar & ehrlich:** Evidenz-Score 1–10 (ohne Kalibrierung gedeckelt auf 8), Pflicht-Quellen-IDs (keine Halluzinationen), ausgewogene Quoten (Unternehmens-PR verdraengt keine Risiken), ungedeckelte Risikowarnungen, maximal 1 Chancen-Prioritaet pro Tag.
 - **Sicher & datensparsam:** Admin-Login mit Einmal-Setup-Key + CSRF-Schutz im Container, getrennte `/data`- und `/secrets`-Volumes, SSRF-Schutz, automatische WAL-sichere Online-Backups vor jeder Migration und einmal taeglich, niemals private Depotwerte in APIs oder Push-Nachrichten.
 

@@ -17,7 +17,7 @@ from urllib.parse import urlparse
 
 from . import APP_NAME, __version__
 from .auth import AuthManager
-from .config import APP_ENV, BUILD_SHA, DEMO_MODE, EXTERNAL_BASE_URL, REQUIRE_AUTH, STATIC_DIR
+from .config import APP_ENV, BUILD_SHA, DEMO_MODE, EXTERNAL_BASE_URL, IMPORT_DIR, REQUIRE_AUTH, STATIC_DIR
 from .evidence import assert_no_private_leak, build_demo_evidence_packet, build_live_evidence_packet
 from .http_utils import UnsafeUrlError, validate_public_url
 from .llm import analyze_with_gemini, simulate_demo_analysis
@@ -28,6 +28,7 @@ from .scheduler import DailyScheduler, evaluate_due_forecasts
 from .scoring import validate_and_score_report
 from .secrets_store import SecretsStore
 from .storage import AppDatabase
+from .tr_importer import apply_tr_import, scan_import_directory
 
 
 class AppContext:
@@ -39,19 +40,24 @@ class AppContext:
         db: Optional[AppDatabase] = None,
         secrets: Optional[SecretsStore] = None,
         auth: Optional[AuthManager] = None,
+        import_dir: Path = IMPORT_DIR,
         demo_mode: bool = DEMO_MODE,
         start_scheduler: bool = True,
     ) -> None:
         self.db = db or AppDatabase()
         self.secrets = secrets or SecretsStore()
         self.auth = auth or AuthManager(require_auth=REQUIRE_AUTH and not demo_mode)
+        self.import_dir = import_dir
         self.demo_mode = demo_mode
         self.run_lock = threading.Lock()
+        self.import_lock = threading.Lock()
         self.scheduler = DailyScheduler(
             self.db,
             self.secrets,
             run_callback=self._scheduled_run_callback,
             demo_mode=self.demo_mode,
+            import_dir=self.import_dir,
+            import_lock=self.import_lock,
         )
         if start_scheduler:
             self.scheduler.start()
@@ -225,8 +231,8 @@ def make_handler(ctx: AppContext):
 
         def _read_json_body(self) -> Dict[str, Any]:
             length = int(self.headers.get("Content-Length", "0") or "0")
-            if length > 2 * 1024 * 1024:
-                raise ValueError("Anfrage zu gross.")
+            if length > 12 * 1024 * 1024:
+                raise ValueError("Anfrage zu gross (max. 12 MiB).")
             raw = self.rfile.read(length) if length > 0 else b"{}"
             if not raw.strip():
                 return {}
@@ -323,6 +329,8 @@ def make_handler(ctx: AppContext):
                         "forecast_stats": ctx.db.get_forecast_stats(),
                         "notifications": ctx.db.list_notifications(limit=25),
                         "backups": ctx.db.list_backups(),
+                        "import_dir": str(ctx.import_dir),
+                        "import_history": ctx.db.list_import_history(limit=15),
                     }
                 )
                 return
@@ -529,6 +537,48 @@ def make_handler(ctx: AppContext):
                 if path == "/api/v1/backups":
                     info = ctx.db.create_backup(tag="manual")
                     self._send_json({"backup": info, "backups": ctx.db.list_backups()}, HTTPStatus.CREATED)
+                    return
+
+                if path == "/api/v1/import/scan":
+                    with ctx.import_lock:
+                        results = scan_import_directory(
+                            ctx.db,
+                            ctx.secrets,
+                            ctx.import_dir,
+                            allow_network=not ctx.demo_mode,
+                            min_file_age_seconds=0.0,
+                        )
+                    self._send_json(
+                        {
+                            "processed_files": len(results),
+                            "results": results,
+                            "import_history": ctx.db.list_import_history(limit=15),
+                        }
+                    )
+                    return
+
+                if path == "/api/v1/import/csv":
+                    csv_text = str(body.get("csv_text", ""))
+                    fname = str(body.get("filename", "Upload.csv")).strip()[:80] or "Upload.csv"
+                    if not csv_text.strip():
+                        raise ValueError("Keine CSV-Daten uebermittelt.")
+                    with ctx.import_lock:
+                        res = apply_tr_import(
+                            ctx.db,
+                            ctx.secrets,
+                            csv_text,
+                            source_label=f"Web-Upload ({fname})",
+                            allow_network=not ctx.demo_mode,
+                        )
+                    if not res.get("ok"):
+                        raise ValueError(str(res.get("error", "CSV-Import fehlgeschlagen.")))
+                    self._send_json(
+                        {
+                            **res,
+                            "import_history": ctx.db.list_import_history(limit=15),
+                        },
+                        HTTPStatus.CREATED,
+                    )
                     return
 
                 self._send_json({"error": "Route nicht gefunden"}, HTTPStatus.NOT_FOUND)
