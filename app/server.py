@@ -14,7 +14,7 @@ import traceback
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 from . import APP_NAME, __version__
@@ -22,7 +22,14 @@ from .auth import AuthManager
 from .config import APP_ENV, BUILD_SHA, DEMO_MODE, EXTERNAL_BASE_URL, IMPORT_DIR, REQUIRE_AUTH, STATIC_DIR
 from .evidence import assert_no_private_leak, build_demo_evidence_packet, build_live_evidence_packet
 from .http_utils import UnsafeUrlError, validate_public_url
-from .llm import analyze_with_gemini, simulate_demo_analysis
+from .llm import (
+    NVIDIA_DEFAULT_BASE_URL,
+    SUPPORTED_LLM_PROVIDERS,
+    analyze_with_llm,
+    ping_llm_provider,
+    resolve_llm_config,
+    simulate_demo_analysis,
+)
 from .notifications import dispatch_report_notifications
 from .providers import calculate_eodhd_budget_projection, run_provider_health_checks
 from .resolver import enrich_all_stocks, resolve_stock_metadata
@@ -82,6 +89,7 @@ class AppContext:
         trigger_source: str = "manual",
         run_date_local: str = "",
         notify: bool = False,
+        base_url_override: str = "",
     ) -> Dict[str, Any]:
         if mode not in ("demo", "live"):
             raise ValueError("Modus muss 'demo' oder 'live' sein.")
@@ -93,26 +101,42 @@ class AppContext:
 
         try:
             settings = self.db.get_settings()
-            model = str(settings.get("gemini_model", "gemini-3.8-flash"))
-            fallback_model = str(settings.get("gemini_fallback_model", "gemini-3.5-flash-lite")).strip()
-            thinking = str(settings.get("gemini_thinking_level", "HIGH"))
+            llm_cfg = resolve_llm_config(settings)
+            primary_provider = llm_cfg["primary_provider"]
+            primary_model = llm_cfg["primary_model"]
+            fallback_provider = llm_cfg["fallback_provider"]
+            fallback_model = llm_cfg["fallback_model"]
+            nvidia_base_url = llm_cfg["nvidia_base_url"]
+            thinking = llm_cfg["thinking_level"]
             cap = int(settings.get("gemini_daily_request_cap", 8))
 
             if mode == "live":
                 g_key = self.secrets.get("gemini_api_key")
-                if not g_key:
+                n_key = self.secrets.get("nvidia_api_key")
+                if primary_provider == "nvidia" and not n_key:
                     raise ValueError(
-                        "Fuer den Live-Lauf wird ein Gemini-API-Key benoetigt (Tab 'Einstellungen & Push') – "
-                        "oder starte den Demo-Lauf ohne API-Key."
+                        "Fuer den Live-Lauf mit NVIDIA NIM wird ein NVIDIA-API-Key benoetigt (Tab 'Einstellungen & Push') – "
+                        "oder waehle Google Gemini als Primaer-Anbieter."
                     )
-                used_req = int(self.db.get_today_usage().get("gemini", {}).get("requests_count", 0))
+                if primary_provider == "gemini" and not g_key:
+                    raise ValueError(
+                        "Fuer den Live-Lauf mit Google Gemini wird ein Gemini-API-Key benoetigt (Tab 'Einstellungen & Push') – "
+                        "oder waehle NVIDIA NIM als Primaer-Anbieter."
+                    )
+                today_usage = self.db.get_today_usage()
+                used_req = int(today_usage.get("gemini", {}).get("requests_count", 0)) + int(
+                    today_usage.get("nvidia", {}).get("requests_count", 0)
+                )
                 if used_req >= cap:
                     raise ValueError(
-                        f"Lokales Gemini-Tageslimit erreicht ({used_req}/{cap} Anfragen). "
+                        f"Lokales KI-Tageslimit erreicht ({used_req}/{cap} Anfragen). "
                         "Keine weitere Anfrage gesendet (T14)."
                     )
                 t0 = time.monotonic()
-                print(f"[run] Collecting live market data & news (trigger={trigger_source})...", flush=True)
+                print(
+                    f"[run] Collecting live market data & news (trigger={trigger_source}, primary={primary_provider}:{primary_model})...",
+                    flush=True,
+                )
                 evidence_packet = build_live_evidence_packet(self.db, self.secrets)
                 print(
                     f"[run] Evidence collected in {int((time.monotonic() - t0) * 1000)} ms "
@@ -131,15 +155,22 @@ class AppContext:
                 raise RuntimeError("Datenschutz-Schutz ausgeloest: " + "; ".join(leaks))
 
             if mode == "live":
-                llm_res = analyze_with_gemini(
-                    self.secrets.get("gemini_api_key"),
+                llm_res = analyze_with_llm(
                     evidence_packet,
-                    model=model,
-                    thinking_level=thinking,
+                    primary_provider=primary_provider,
+                    primary_model=primary_model,
+                    fallback_provider=fallback_provider,
                     fallback_model=fallback_model,
+                    thinking_level=thinking,
+                    gemini_api_key=self.secrets.get("gemini_api_key"),
+                    nvidia_api_key=self.secrets.get("nvidia_api_key"),
+                    nvidia_base_url=nvidia_base_url,
                 )
+                provider_used = str(llm_res.get("provider_used") or primary_provider)
+                if provider_used not in SUPPORTED_LLM_PROVIDERS:
+                    provider_used = primary_provider
                 self.db.record_usage(
-                    "gemini",
+                    provider_used,
                     units=1,
                     requests=1,
                     input_tokens=int(llm_res.get("input_tokens", 0)),
@@ -149,7 +180,7 @@ class AppContext:
             else:
                 llm_res = simulate_demo_analysis(evidence_packet)
 
-            actual_model_used = str(llm_res.get("model_used") or model) if mode == "live" else "demo-simulator"
+            actual_model_used = str(llm_res.get("model_used") or primary_model) if mode == "live" else "demo-simulator"
             diag = evidence_packet.get("diagnostics", {})
 
             if not llm_res.get("ok"):
@@ -197,11 +228,19 @@ class AppContext:
             )
 
             # Zustellung erst nach konsistenter Speicherung des Berichts!
+            notif_results: List[Dict[str, Any]] = []
             if notify and mode == "live" and not self.demo_mode:
                 try:
-                    dispatch_report_notifications(self.db, self.secrets, saved, force_test=False)
-                except Exception:
-                    pass
+                    notif_results = dispatch_report_notifications(
+                        self.db,
+                        self.secrets,
+                        saved,
+                        force_test=False,
+                        base_url_override=base_url_override,
+                    )
+                except Exception as exc:
+                    print(f"[notify] Dispatch failed: {self.secrets.redact_text(str(exc))}", flush=True)
+            saved["_notifications"] = notif_results
             return saved
         finally:
             self.run_lock.release()
@@ -225,7 +264,7 @@ def make_handler(ctx: AppContext):
             self.end_headers()
             self.wfile.write(raw)
 
-        def _send_file(self, path: Path) -> None:
+        def _send_file(self, path: Path, *, head_only: bool = False) -> None:
             if not path.exists() or not path.is_file():
                 self._send_json({"error": "Nicht gefunden"}, HTTPStatus.NOT_FOUND)
                 return
@@ -240,7 +279,8 @@ def make_handler(ctx: AppContext):
             self.send_header("Cache-Control", "no-cache")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
-            self.wfile.write(raw)
+            if not head_only:
+                self.wfile.write(raw)
 
         def _read_json_body(self) -> Dict[str, Any]:
             length = int(self.headers.get("Content-Length", "0") or "0")
@@ -270,6 +310,26 @@ def make_handler(ctx: AppContext):
                 self._send_json({"error": "Anmeldung erforderlich."}, HTTPStatus.UNAUTHORIZED)
                 return False
             return True
+
+        def do_HEAD(self) -> None:  # noqa: N802
+            path = urlparse(self.path).path
+            if path in ("/health/live", "/health/ready"):
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                return
+            if path in ("/", "/index.html"):
+                self._send_file(STATIC_DIR / "index.html", head_only=True)
+                return
+            if path in ("/styles.css", "/app.js", "/icon.svg", "/icon.png", "/apple-touch-icon.png", "/manifest.webmanifest"):
+                self._send_file(STATIC_DIR / path.lstrip("/"), head_only=True)
+                return
+            if path == "/favicon.ico":
+                self._send_file(STATIC_DIR / "icon.png", head_only=True)
+                return
+            self.send_response(HTTPStatus.NOT_FOUND)
+            self.end_headers()
 
         def do_GET(self) -> None:  # noqa: N802
             path = urlparse(self.path).path
@@ -435,6 +495,37 @@ def make_handler(ctx: AppContext):
                         if ext_url:
                             validate_public_url(ext_url, allow_private=True)
                         body["external_base_url"] = ext_url
+                    if "llm_primary_provider" in body:
+                        pp = str(body.get("llm_primary_provider", "gemini")).strip().lower()
+                        if pp not in SUPPORTED_LLM_PROVIDERS:
+                            raise ValueError("llm_primary_provider must be 'gemini' or 'nvidia'.")
+                        body["llm_primary_provider"] = pp
+                    if "llm_fallback_provider" in body:
+                        fp = str(body.get("llm_fallback_provider", "none")).strip().lower()
+                        if fp not in ("none", *SUPPORTED_LLM_PROVIDERS):
+                            raise ValueError("llm_fallback_provider must be 'none', 'gemini' or 'nvidia'.")
+                        body["llm_fallback_provider"] = fp
+                    if "nvidia_base_url" in body:
+                        n_url = str(body.get("nvidia_base_url", "")).strip().rstrip("/")
+                        if n_url:
+                            validate_public_url(n_url)
+                            body["nvidia_base_url"] = n_url
+                        else:
+                            body["nvidia_base_url"] = NVIDIA_DEFAULT_BASE_URL
+                    # Synchronisiere Einzelmodell-Felder fuer direkte Provider-Health-Checks
+                    cur_settings = ctx.db.get_settings()
+                    eff_pp = str(body.get("llm_primary_provider", cur_settings.get("llm_primary_provider", "gemini"))).strip().lower()
+                    eff_fp = str(body.get("llm_fallback_provider", cur_settings.get("llm_fallback_provider", "gemini"))).strip().lower()
+                    eff_pm = str(body.get("llm_primary_model", "")).strip()
+                    eff_fm = str(body.get("llm_fallback_model", "")).strip()
+                    if eff_pp == "gemini" and eff_pm and "gemini_model" not in body:
+                        body["gemini_model"] = eff_pm
+                    if eff_pp == "nvidia" and eff_pm and "nvidia_model" not in body:
+                        body["nvidia_model"] = eff_pm
+                    if eff_fp == "gemini" and eff_fm and "gemini_fallback_model" not in body:
+                        body["gemini_fallback_model"] = eff_fm
+                    if eff_fp == "nvidia" and eff_fm and eff_pp != "nvidia" and "nvidia_model" not in body:
+                        body["nvidia_model"] = eff_fm
                     updated = ctx.db.update_settings(body)
                     self._send_json({"settings": updated, "scheduler": ctx.scheduler.status()})
                     return
@@ -492,11 +583,118 @@ def make_handler(ctx: AppContext):
                     self._send_json({"checks": checks, "latest_checks": ctx.db.get_latest_provider_checks()})
                     return
 
+                if path == "/api/v1/llm/test":
+                    provider = str(body.get("provider", "gemini")).strip().lower()
+                    if provider not in SUPPORTED_LLM_PROVIDERS:
+                        raise ValueError("Anbieter muss 'gemini' oder 'nvidia' sein.")
+                    settings = ctx.db.get_settings()
+                    cfg = resolve_llm_config(settings)
+                    model = str(body.get("model", "")).strip() or (
+                        cfg["nvidia_model"] if provider == "nvidia" else cfg["gemini_model"]
+                    )
+                    base_url = str(body.get("base_url", "")).strip().rstrip("/") or cfg["nvidia_base_url"]
+                    if provider == "nvidia":
+                        validate_public_url(base_url)
+
+                    check_name = "nvidia_api" if provider == "nvidia" else "gemini_api"
+                    if ctx.demo_mode:
+                        ping: Dict[str, Any] = {
+                            "ok": True,
+                            "provider_used": provider,
+                            "model_used": model,
+                            "latency_ms": 380,
+                            "input_tokens": 24,
+                            "output_tokens": 18,
+                            "thinking_tokens": 0,
+                        }
+                        saved_chk = ctx.db.save_provider_check(
+                            provider=check_name,
+                            category="llm",
+                            status="ok",
+                            mode="demo",
+                            latency_ms=380,
+                            units_used=0,
+                            summary=f"Demo: {model} OK.",
+                            details={"provider": provider, "model": model},
+                        )
+                    else:
+                        api_key = ctx.secrets.get("nvidia_api_key" if provider == "nvidia" else "gemini_api_key")
+                        if not api_key:
+                            label = "NVIDIA NIM" if provider == "nvidia" else "Gemini"
+                            raise ValueError(f"Bitte zuerst den {label}-API-Key links speichern.")
+                        ping = ping_llm_provider(
+                            provider,
+                            api_key,
+                            model=model,
+                            thinking_level="LOW",
+                            base_url=base_url,
+                        )
+                        ctx.db.record_usage(
+                            provider,
+                            units=1,
+                            requests=1,
+                            input_tokens=int(ping.get("input_tokens", 0)),
+                            output_tokens=int(ping.get("output_tokens", 0)),
+                            thinking_tokens=int(ping.get("thinking_tokens", 0)),
+                        )
+                        err_clean = ctx.secrets.redact_text(" ".join(str(ping.get("error", "")).split())[:220])
+                        if not ping.get("ok"):
+                            ping["error"] = err_clean
+                        saved_chk = ctx.db.save_provider_check(
+                            provider=check_name,
+                            category="llm",
+                            status="ok" if ping.get("ok") else "error",
+                            mode="live",
+                            latency_ms=int(ping.get("latency_ms", 0)),
+                            units_used=1,
+                            summary=(
+                                f"{model} OK in {ping['latency_ms']} ms."
+                                if ping.get("ok")
+                                else f"{'NVIDIA' if provider == 'nvidia' else 'Gemini'} Fehler ({model}): {err_clean}"
+                            ),
+                            details={"provider": provider, "model": model},
+                        )
+                        print(
+                            f"[check] {saved_chk['provider']}: {saved_chk['status']} ({saved_chk['latency_ms']} ms) - {saved_chk['summary']}",
+                            flush=True,
+                        )
+                    self._send_json(
+                        {
+                            "result": {
+                                "ok": bool(ping.get("ok")),
+                                "provider": provider,
+                                "model": model,
+                                "latency_ms": int(ping.get("latency_ms", 0)),
+                                "input_tokens": int(ping.get("input_tokens", 0)),
+                                "output_tokens": int(ping.get("output_tokens", 0)),
+                                "thinking_tokens": int(ping.get("thinking_tokens", 0)),
+                                "error": str(ping.get("error", "")),
+                            },
+                            "check": saved_chk,
+                            "latest_checks": ctx.db.get_latest_provider_checks(),
+                            "today_usage": ctx.db.get_today_usage(),
+                        }
+                    )
+                    return
+
                 if path == "/api/v1/runs":
                     mode = str(body.get("mode", "demo" if ctx.demo_mode else "live")).strip().lower()
-                    notify = bool(body.get("notify", False))
-                    run = ctx.execute_analysis_run(mode=mode, trigger_source="manual", notify=notify)
-                    self._send_json({"run": run, "today_usage": ctx.db.get_today_usage()}, HTTPStatus.CREATED)
+                    notify = bool(body.get("notify", mode == "live"))
+                    settings = ctx.db.get_settings()
+                    fallback_origin = ""
+                    if not str(settings.get("external_base_url", "")).strip() and not EXTERNAL_BASE_URL:
+                        fallback_origin = self._detect_request_base_url()
+                    run = ctx.execute_analysis_run(
+                        mode=mode,
+                        trigger_source="manual",
+                        notify=notify,
+                        base_url_override=fallback_origin,
+                    )
+                    notifs = run.pop("_notifications", [])
+                    self._send_json(
+                        {"run": run, "notifications": notifs, "today_usage": ctx.db.get_today_usage()},
+                        HTTPStatus.CREATED,
+                    )
                     return
 
                 m_fb = re.fullmatch(r"/api/v1/runs/(\d+)/feedback", path)

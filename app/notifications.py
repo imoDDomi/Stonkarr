@@ -345,7 +345,9 @@ def dispatch_report_notifications(
 ) -> List[Dict[str, Any]]:
     """Versendet die Pushover-Kurzfassung (idempotent per run_id)."""
     settings = db.get_settings()
+    run_id: Optional[int] = run.get("id")
     if not force_test and not settings.get("notifications_enabled"):
+        print(f"[notify] Skipped Pushover (run=#{run_id}): notifications_enabled is off in Settings.", flush=True)
         return []
 
     base_url = _resolve_base_url(settings, explicit_url=base_url_override)
@@ -354,10 +356,14 @@ def dispatch_report_notifications(
     digest = format_daily_digest(run, external_url=base_url, tz_name=tz_name, language=language)
 
     if not force_test and settings.get("notify_mode") == "actionable_only" and not digest["actionable"]:
+        print(
+            f"[notify] Skipped Pushover (run=#{run_id}): notify_mode=actionable_only and no Buy/Sell action needed.",
+            flush=True,
+        )
         return []
 
-    run_id: Optional[int] = run.get("id")
     if not force_test and run_id is not None and db.has_sent_notification(run_id, "pushover"):
+        print(f"[notify] Skipped Pushover (run=#{run_id}): already sent.", flush=True)
         return []
 
     base_prio = int(settings.get("pushover_priority", 0))
@@ -394,6 +400,10 @@ def dispatch_report_notifications(
         external_id=str(res.get("external_id", "")),
         error_message=err,
     )
+    if status == "sent":
+        print(f"[notify] Pushover sent (run=#{run_id}, prio={prio}): {digest['title']}", flush=True)
+    else:
+        print(f"[notify] Pushover error (run=#{run_id}): {err}", flush=True)
     return [
         {
             "channel": "pushover",

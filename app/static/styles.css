@@ -838,6 +838,34 @@ tbody tr:hover { background: var(--accent-dim); }
 .budget-bar-fill.warn { background: #f59e0b; box-shadow: none; }
 .budget-bar-fill.over { background: #ef4444; box-shadow: none; }
 
+.ai-test-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.ai-test-box {
+  padding: 12px 14px;
+  border-radius: var(--radius-ui);
+  border: 1px solid var(--line-strong);
+  background: var(--surface-chip);
+  font-size: 0.84rem;
+  line-height: 1.45;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ai-test-box.is-ok {
+  border-color: var(--accent);
+  box-shadow: 0 0 14px var(--accent-dim);
+}
+
+.ai-test-box.is-error {
+  border-color: rgba(239, 68, 68, 0.55);
+}
+
 /* --- Tablet & Smartphone Responsive --- */
 @media (max-width: 960px) {
   .layout-two-col {

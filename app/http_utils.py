@@ -13,7 +13,7 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from .config import USER_AGENT
 
@@ -38,6 +38,19 @@ class HttpResponse:
 
     def json(self) -> Any:
         return json.loads(self.text())
+
+
+@dataclass
+class SseResponse:
+    url: str
+    status: int
+    content_type: str
+    elapsed_ms: int
+    events: List[str]
+    raw_body: bytes
+
+    def text(self, encoding: str = "utf-8") -> str:
+        return self.raw_body.decode(encoding, errors="replace")
 
 
 def build_ssl_context() -> ssl.SSLContext:
@@ -183,4 +196,105 @@ def fetch_url(
             body=body,
             content_type=exc.headers.get("Content-Type", "") if exc.headers else "",
             elapsed_ms=elapsed_ms,
+        )
+
+
+def fetch_sse_stream(
+    url: str,
+    *,
+    method: str = "POST",
+    headers: Optional[Dict[str, str]] = None,
+    json_body: Optional[Any] = None,
+    timeout: float = 65.0,
+    total_timeout: float = 165.0,
+    max_bytes: int = 4 * 1024 * 1024,
+    validate_ssrf: bool = True,
+    allow_private: bool = False,
+) -> SseResponse:
+    """Liest eine SSRF-/TLS-gepruefte Server-Sent-Events-Antwort (oder JSON-Fallback) zeilenweise."""
+    if validate_ssrf:
+        validate_public_url(url, allow_private=allow_private)
+
+    req_headers: Dict[str, str] = {
+        "User-Agent": USER_AGENT,
+        "Accept": "text/event-stream, application/json",
+    }
+    if headers:
+        req_headers.update(headers)
+
+    data: Optional[bytes] = None
+    if json_body is not None:
+        data = json.dumps(json_body).encode("utf-8")
+        req_headers.setdefault("Content-Type", "application/json")
+
+    request = urllib.request.Request(url, data=data, headers=req_headers, method=method)
+    ssl_ctx = build_ssl_context()
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPSHandler(context=ssl_ctx),
+        _SafeRedirectHandler(allow_private=allow_private),
+    )
+
+    started = time.monotonic()
+    deadline = started + max(float(total_timeout), float(timeout))
+    try:
+        with opener.open(request, timeout=timeout) as resp:
+            status = int(getattr(resp, "status", 200))
+            ctype = resp.headers.get("Content-Type", "") or ""
+            final_url = resp.geturl()
+            if "text/event-stream" in ctype.lower():
+                events: List[str] = []
+                total_read = 0
+                while True:
+                    if time.monotonic() > deadline:
+                        raise TimeoutError(f"SSE stream exceeded total timeout of {int(total_timeout)}s")
+                    raw_line = resp.readline(256 * 1024)
+                    if not raw_line:
+                        break
+                    total_read += len(raw_line)
+                    if total_read > max_bytes:
+                        break
+                    line = raw_line.decode("utf-8", errors="replace").strip()
+                    if not line or line.startswith(":"):
+                        continue
+                    if line.startswith("data:"):
+                        payload = line[5:].strip()
+                        if payload == "[DONE]":
+                            break
+                        if payload:
+                            events.append(payload)
+                elapsed_ms = int((time.monotonic() - started) * 1000)
+                return SseResponse(
+                    url=final_url,
+                    status=status,
+                    content_type=ctype,
+                    elapsed_ms=elapsed_ms,
+                    events=events,
+                    raw_body=b"",
+                )
+            raw = resp.read(max_bytes + 1)
+            if len(raw) > max_bytes:
+                raw = raw[:max_bytes]
+            elapsed_ms = int((time.monotonic() - started) * 1000)
+            return SseResponse(
+                url=final_url,
+                status=status,
+                content_type=ctype,
+                elapsed_ms=elapsed_ms,
+                events=[],
+                raw_body=raw,
+            )
+    except urllib.error.HTTPError as exc:
+        elapsed_ms = int((time.monotonic() - started) * 1000)
+        body = b""
+        try:
+            body = exc.read(min(max_bytes, 64 * 1024))
+        except Exception:
+            pass
+        return SseResponse(
+            url=url,
+            status=int(exc.code),
+            content_type=exc.headers.get("Content-Type", "") if exc.headers else "",
+            elapsed_ms=elapsed_ms,
+            events=[],
+            raw_body=body,
         )

@@ -9,7 +9,7 @@
   <Overview>Stonkarr – Self-hosted daily equity intelligence &amp; briefing assistant (5 &amp; 20 trading days) with local SQLite database, trading-day scheduler, automatic Trade Republic CSV watch-folder import, online backups, dark/light glass UI, EN/DE language support, and Pushover alerts with clickable run links. Replace YOUR-GITHUB-USER with your lowercase GitHub username.</Overview>
   <Category>Productivity: Tools:</Category>
   <WebUI>http://[IP]:[PORT:8080]</WebUI>
-  <Icon>https://raw.githubusercontent.com/YOUR-GITHUB-USER/stonkarr/main/app/static/icon.png</Icon>
+  <Icon>http://127.0.0.1:8088/icon.png</Icon>
   <ExtraParams>--restart=unless-stopped --memory=1g --cpus=2</ExtraParams>
   <Config Name="WebUI Port" Target="8080" Default="8088" Mode="tcp" Description="Local host port for the Web UI" Type="Port" Display="always" Required="true" Mask="false">8088</Config>
   <Config Name="Data Directory (/data)" Target="/data" Default="/mnt/cache/appdata/stonkarr/data" Mode="rw" Description="SQLite database (WAL) and automatic online backups – keep on local cache/pool (never SMB/NFS)." Type="Path" Display="always" Required="true" Mask="false">/mnt/cache/appdata/stonkarr/data</Config>

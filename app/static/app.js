@@ -25,6 +25,7 @@ const I18N = {
     "tab.ops": "System & Backups",
     "hdr.next_run": "Next trading-day briefing: {dt} ({tz})",
     "hdr.paused": "Automatic schedule paused (demo mode or disabled)",
+    "hdr.ai": "AI",
     "hdr.stocks": "Stocks",
     "today.eyebrow": "Daily Analysis",
     "today.title": "Daily Briefing",
@@ -180,10 +181,18 @@ const I18N = {
     "settings.preset_custom": "Custom time",
     "settings.tz": "Timezone",
     "settings.time": "Time (24h HH:MM)",
-    "settings.model": "Primary Gemini model",
-    "settings.fallback": "Fallback model (on HTTP 503)",
-    "settings.gemini_cap": "Gemini cap/day",
+    "settings.ai_eyebrow": "AI Models & Fallback (Gemini & NVIDIA NIM)",
+    "settings.primary_provider": "Primary AI provider",
+    "settings.model": "Primary model",
+    "settings.fallback_provider": "Fallback provider",
+    "settings.fallback_none": "None (disabled)",
+    "settings.fallback": "Fallback model (on error/timeout)",
+    "settings.gemini_cap": "AI cap/day",
     "settings.eodhd_cap": "EODHD cap/day",
+    "settings.nvidia_base_url": "NVIDIA / OpenAI-compatible API URL",
+    "settings.btn_test_gemini": "Test Gemini",
+    "settings.btn_test_nvidia": "Test NVIDIA",
+    "settings.btn_test_fallback": "Test Fallback",
     "settings.push_enabled": "Send Pushover alert after automatic daily run",
     "settings.notify_mode": "Delivery mode",
     "settings.mode_all": "After every run (Buy/Sell highlighted, no Hold headline)",
@@ -223,8 +232,9 @@ const I18N = {
     "ops.next_tick": "on next tick",
     "ops.health_eyebrow": "Health Check",
     "ops.health_title": "Check Provider Health",
-    "ops.health_desc": "Checks live connectivity to FX, Google News RSS, SEC EDGAR, RSS/IR, Alpaca, EODHD and Gemini.",
+    "ops.health_desc": "Checks live connectivity to FX, Google News RSS, SEC EDGAR, RSS/IR, Alpaca, EODHD, Gemini and NVIDIA NIM.",
     "ops.btn_check": "Check all providers",
+    "ops.btn_test_single": "Test",
     "ops.no_checks": "No provider checks run yet.",
     "ops.th_provider": "Provider",
     "ops.th_latency": "Latency",
@@ -257,6 +267,8 @@ const I18N = {
     "toast.demo_start": "Starting Demo Run…",
     "toast.live_start": "Collecting live sources & running AI analysis…",
     "toast.run_done": "Daily briefing completed.",
+    "toast.run_done_pushed": "Daily briefing completed · Pushover sent.",
+    "toast.run_done_push_err": "Daily briefing completed, but Pushover failed: {err}",
     "toast.fb_saved": "Review saved.",
     "toast.eval_done": "{n} due forecast(s) evaluated.",
     "toast.enriched": "{n} stocks auto-enriched.",
@@ -271,7 +283,11 @@ const I18N = {
     "toast.no_csv_found": "No CSV file found in watch folder.",
     "toast.csv_ok": "CSV imported successfully.",
     "toast.checking_providers": "Checking all providers…",
+    "toast.checking_single": "Testing {provider}…",
     "toast.providers_done": "Provider check completed.",
+    "toast.llm_testing": "Testing {provider} ({model})…",
+    "toast.llm_ok": "{provider} OK ({model}) in {ms} ms.",
+    "toast.llm_err": "{provider} error ({model}): {err}",
     "toast.backup_done": "Backup created: {file}",
     "toast.run_not_found": "Run #{id} not found – showing latest report.",
     "toast.lang_saved": "Language switched to English.",
@@ -300,6 +316,7 @@ const I18N = {
     "tab.ops": "Betrieb & Backups",
     "hdr.next_run": "Naechster Boersentags-Lauf: {dt} ({tz})",
     "hdr.paused": "Automatischer Zeitplan pausiert (Demo-Modus oder deaktiviert)",
+    "hdr.ai": "KI",
     "hdr.stocks": "Aktien",
     "today.eyebrow": "Tagesanalyse",
     "today.title": "Tagesbericht",
@@ -455,10 +472,18 @@ const I18N = {
     "settings.preset_custom": "Eigene Zeit",
     "settings.tz": "Zeitzone",
     "settings.time": "Uhrzeit (24h HH:MM)",
-    "settings.model": "Gemini Hauptmodell",
-    "settings.fallback": "Fallback-Modell (bei HTTP 503)",
-    "settings.gemini_cap": "Gemini Limit/Tag",
+    "settings.ai_eyebrow": "KI-Modelle & Fallback (Gemini & NVIDIA NIM)",
+    "settings.primary_provider": "Primaer-KI-Anbieter",
+    "settings.model": "Primaer-Modell",
+    "settings.fallback_provider": "Fallback-Anbieter",
+    "settings.fallback_none": "Keiner (deaktiviert)",
+    "settings.fallback": "Fallback-Modell (bei Fehler/Timeout)",
+    "settings.gemini_cap": "KI-Limit/Tag",
     "settings.eodhd_cap": "EODHD Limit/Tag",
+    "settings.nvidia_base_url": "NVIDIA / OpenAI-kompatible API-URL",
+    "settings.btn_test_gemini": "Gemini testen",
+    "settings.btn_test_nvidia": "NVIDIA testen",
+    "settings.btn_test_fallback": "Fallback testen",
     "settings.push_enabled": "Pushover nach automatischem Tageslauf aktivieren",
     "settings.notify_mode": "Zustellmodus",
     "settings.mode_all": "Nach jedem Lauf (Kaufen/Verkaufen hervorgehoben, ohne Halten-Headline)",
@@ -498,8 +523,9 @@ const I18N = {
     "ops.next_tick": "beim naechsten Tick",
     "ops.health_eyebrow": "Health Check",
     "ops.health_title": "Anbieter-Gesundheit pruefen",
-    "ops.health_desc": "Prueft Live-Verbindung zu FX, Google News RSS, SEC EDGAR, RSS/IR, Alpaca, EODHD und Gemini.",
+    "ops.health_desc": "Prueft Live-Verbindung zu FX, Google News RSS, SEC EDGAR, RSS/IR, Alpaca, EODHD, Gemini und NVIDIA NIM.",
     "ops.btn_check": "Alle Anbieter pruefen",
+    "ops.btn_test_single": "Testen",
     "ops.no_checks": "Noch kein Anbieter-Check ausgefuehrt.",
     "ops.th_provider": "Anbieter",
     "ops.th_latency": "Latenz",
@@ -532,6 +558,8 @@ const I18N = {
     "toast.demo_start": "Starte Demo-Lauf…",
     "toast.live_start": "Sammle echte Quellen & starte KI-Analyse…",
     "toast.run_done": "Tagesbericht fertig.",
+    "toast.run_done_pushed": "Tagesbericht fertig · Pushover gesendet.",
+    "toast.run_done_push_err": "Tagesbericht fertig, aber Pushover-Fehler: {err}",
     "toast.fb_saved": "Bewertung gespeichert.",
     "toast.eval_done": "{n} faellige Prognose(n) ausgewertet.",
     "toast.enriched": "{n} Aktien automatisch ergaenzt.",
@@ -546,7 +574,11 @@ const I18N = {
     "toast.no_csv_found": "Keine CSV-Datei im Watch-Ordner gefunden.",
     "toast.csv_ok": "CSV erfolgreich importiert.",
     "toast.checking_providers": "Pruefe alle Anbieter…",
+    "toast.checking_single": "Teste {provider}…",
     "toast.providers_done": "Anbieter-Check abgeschlossen.",
+    "toast.llm_testing": "Teste {provider} ({model})…",
+    "toast.llm_ok": "{provider} OK ({model}) in {ms} ms.",
+    "toast.llm_err": "{provider}-Fehler ({model}): {err}",
     "toast.backup_done": "Backup erstellt: {file}",
     "toast.run_not_found": "Lauf #{id} nicht gefunden – zeige neuesten Bericht.",
     "toast.lang_saved": "Sprache auf Deutsch umgestellt und gespeichert.",
@@ -910,6 +942,8 @@ function renderHeader() {
   const d = state.data;
   const usage = d.today_usage || {};
   const gReq = (usage.gemini && usage.gemini.requests_count) || 0;
+  const nReq = (usage.nvidia && usage.nvidia.requests_count) || 0;
+  const aiReq = gReq + nReq;
   const gCap = d.settings.gemini_daily_request_cap || 8;
   const eUnits = (usage.eodhd && usage.eodhd.units_used) || 0;
   const eCap = d.settings.eodhd_daily_units_cap || 20;
@@ -925,7 +959,7 @@ function renderHeader() {
     : "";
 
   document.getElementById("header-usage").innerHTML = `
-    <span class="pill">Gemini: ${gReq}/${gCap}</span>
+    <span class="pill">${esc(t("hdr.ai"))}: ${aiReq}/${gCap}</span>
     <span class="pill">EODHD: ${eUnits}/${eCap}</span>
     <span class="pill">${esc(t("hdr.stocks"))}: ${d.stocks.filter((s) => s.enabled).length}</span>
     ${logoutBtn}
@@ -1351,6 +1385,51 @@ function renderStocks() {
 // TAB 4: SETTINGS & PUSH
 // ---------------------------------------------------------------------------
 
+const DEFAULT_MODELS_BY_PROVIDER = {
+  gemini: "gemini-3.8-flash",
+  nvidia: "nvidia/nemotron-3-ultra-550b-a55b",
+};
+
+function syncAiModelInputs({ swapIfMismatched = false } = {}) {
+  const pProv = document.getElementById("set-primary-provider").value;
+  const fProv = document.getElementById("set-fallback-provider").value;
+  const pInput = document.getElementById("set-model");
+  const fInput = document.getElementById("set-fallback-model");
+  const fbBtn = document.getElementById("btn-test-fallback");
+  const s = (state.data && state.data.settings) || {};
+
+  pInput.setAttribute("list", pProv === "nvidia" ? "datalist-nvidia-models" : "datalist-gemini-models");
+  pInput.placeholder = DEFAULT_MODELS_BY_PROVIDER[pProv] || "";
+  if (swapIfMismatched) {
+    const pv = pInput.value.trim();
+    const looksGemini = pv.toLowerCase().startsWith("gemini");
+    const looksNvidia = pv.includes("/");
+    if (pProv === "nvidia" && (!pv || looksGemini)) {
+      pInput.value = s.nvidia_model || DEFAULT_MODELS_BY_PROVIDER.nvidia;
+    } else if (pProv === "gemini" && (!pv || looksNvidia)) {
+      pInput.value = s.gemini_model || DEFAULT_MODELS_BY_PROVIDER.gemini;
+    }
+  }
+
+  const fbDisabled = fProv === "none";
+  fInput.disabled = fbDisabled;
+  fbBtn.disabled = fbDisabled;
+  if (!fbDisabled) {
+    fInput.setAttribute("list", fProv === "nvidia" ? "datalist-nvidia-models" : "datalist-gemini-models");
+    fInput.placeholder = DEFAULT_MODELS_BY_PROVIDER[fProv] || "";
+    if (swapIfMismatched) {
+      const fv = fInput.value.trim();
+      const looksGemini = fv.toLowerCase().startsWith("gemini");
+      const looksNvidia = fv.includes("/");
+      if (fProv === "nvidia" && (!fv || looksGemini)) {
+        fInput.value = s.nvidia_model || DEFAULT_MODELS_BY_PROVIDER.nvidia;
+      } else if (fProv === "gemini" && (!fv || looksNvidia)) {
+        fInput.value = (pProv === "nvidia" ? s.gemini_model : s.gemini_fallback_model) || DEFAULT_MODELS_BY_PROVIDER.gemini;
+      }
+    }
+  }
+}
+
 function renderSettings() {
   const d = state.data;
   const s = d.settings || {};
@@ -1366,8 +1445,18 @@ function renderSettings() {
   document.getElementById("set-preset").value = s.schedule_preset || "europe_close";
   document.getElementById("set-tz").value = s.schedule_timezone || "Europe/Berlin";
   document.getElementById("set-time").value = s.schedule_time_hhmm || "17:15";
-  document.getElementById("set-model").value = s.gemini_model || "gemini-3.8-flash";
-  document.getElementById("set-fallback-model").value = s.gemini_fallback_model || "gemini-3.5-flash-lite";
+
+  const pProv = s.llm_primary_provider || "gemini";
+  const fProv = s.llm_fallback_provider || "gemini";
+  document.getElementById("set-primary-provider").value = pProv;
+  document.getElementById("set-fallback-provider").value = fProv;
+  document.getElementById("set-model").value = s.llm_primary_model || (pProv === "nvidia" ? (s.nvidia_model || DEFAULT_MODELS_BY_PROVIDER.nvidia) : (s.gemini_model || DEFAULT_MODELS_BY_PROVIDER.gemini));
+  document.getElementById("set-fallback-model").value = fProv === "none"
+    ? ""
+    : (s.llm_fallback_model || (fProv === "nvidia" ? (s.nvidia_model || DEFAULT_MODELS_BY_PROVIDER.nvidia) : (s.gemini_fallback_model || "gemini-3.5-flash-lite")));
+  document.getElementById("set-nvidia-base-url").value = s.nvidia_base_url || "https://integrate.api.nvidia.com/v1";
+  syncAiModelInputs({ swapIfMismatched: false });
+
   document.getElementById("set-thinking").value = s.gemini_thinking_level || "HIGH";
   document.getElementById("set-gemini-cap").value = s.gemini_daily_request_cap || 8;
   document.getElementById("set-eodhd-cap").value = s.eodhd_daily_units_cap || 20;
@@ -1422,11 +1511,28 @@ function renderOps() {
   document.getElementById("ops-providers-table").innerHTML = checks.length
     ? `
       <table>
-        <thead><tr><th>${esc(t("ops.th_provider"))}</th><th>Status</th><th>${esc(t("ops.th_latency"))}</th><th>${esc(t("ops.th_summary"))}</th></tr></thead>
-        <tbody>${checks.map((c) => `<tr><td><code>${esc(c.provider)}</code></td><td>${statusBadge(c.status)}</td><td class="small mono">${c.latency_ms} ms</td><td class="small">${esc(c.summary)}</td></tr>`).join("")}</tbody>
+        <thead><tr><th>${esc(t("ops.th_provider"))}</th><th>Status</th><th>${esc(t("ops.th_latency"))}</th><th>${esc(t("ops.th_summary"))}</th><th></th></tr></thead>
+        <tbody>${checks.map((c) => `<tr><td><code>${esc(c.provider)}</code></td><td>${statusBadge(c.status)}</td><td class="small mono">${c.latency_ms} ms</td><td class="small">${esc(c.summary)}</td><td><button class="btn btn-secondary btn-sm check-single-provider" data-provider="${esc(c.provider)}" type="button">${esc(t("ops.btn_test_single"))}</button></td></tr>`).join("")}</tbody>
       </table>
     `
     : `<p class="muted small">${esc(t("ops.no_checks"))}</p>`;
+
+  document.querySelectorAll(".check-single-provider").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const prov = btn.dataset.provider;
+      btn.disabled = true;
+      showToast(t("toast.checking_single", { provider: prov }));
+      try {
+        await api("/api/v1/providers/check", { method: "POST", body: JSON.stringify({ provider: prov }) });
+        await loadState();
+        showToast(t("toast.providers_done"));
+      } catch (err) {
+        showToast(`${err.message}`, true);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  });
 
   const backups = d.backups || [];
   document.getElementById("backups-table-wrap").innerHTML = backups.length
@@ -1464,10 +1570,19 @@ async function startRun(mode) {
   b2.disabled = true;
   showToast(mode === "demo" ? t("toast.demo_start") : t("toast.live_start"));
   try {
-    const res = await api("/api/v1/runs", { method: "POST", body: JSON.stringify({ mode, notify: false }) });
+    const res = await api("/api/v1/runs", { method: "POST", body: JSON.stringify({ mode, notify: mode === "live" }) });
     await loadState();
     if (res.run && res.run.id) await selectRun(res.run.id);
-    showToast(t("toast.run_done"));
+    const notifs = Array.isArray(res.notifications) ? res.notifications : [];
+    const sentNotif = notifs.find((n) => n.status === "sent");
+    const errNotif = notifs.find((n) => n.status === "error");
+    if (errNotif) {
+      showToast(t("toast.run_done_push_err", { err: errNotif.error || "Error" }), true);
+    } else if (sentNotif) {
+      showToast(t("toast.run_done_pushed"));
+    } else {
+      showToast(t("toast.run_done"));
+    }
   } catch (err) {
     showToast(`${err.message}`, true);
   } finally {
@@ -1601,6 +1716,7 @@ document.getElementById("secrets-form").addEventListener("submit", async (e) => 
       method: "POST",
       body: JSON.stringify({
         gemini_api_key: document.getElementById("sec-gemini").value,
+        nvidia_api_key: document.getElementById("sec-nvidia").value,
         alpaca_api_key: document.getElementById("sec-alpaca-key").value,
         alpaca_api_secret: document.getElementById("sec-alpaca-sec").value,
         eodhd_api_key: document.getElementById("sec-eodhd").value,
@@ -1608,7 +1724,7 @@ document.getElementById("secrets-form").addEventListener("submit", async (e) => 
         pushover_user_key: document.getElementById("sec-pushover-user").value,
       }),
     });
-    ["sec-gemini", "sec-alpaca-key", "sec-alpaca-sec", "sec-eodhd", "sec-pushover-token", "sec-pushover-user"].forEach((id) => {
+    ["sec-gemini", "sec-nvidia", "sec-alpaca-key", "sec-alpaca-sec", "sec-eodhd", "sec-pushover-token", "sec-pushover-user"].forEach((id) => {
       document.getElementById(id).value = "";
     });
     await loadState();
@@ -1618,6 +1734,9 @@ document.getElementById("secrets-form").addEventListener("submit", async (e) => 
   }
 });
 
+document.getElementById("set-primary-provider").addEventListener("change", () => syncAiModelInputs({ swapIfMismatched: true }));
+document.getElementById("set-fallback-provider").addEventListener("change", () => syncAiModelInputs({ swapIfMismatched: true }));
+
 document.getElementById("settings-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const timeVal = document.getElementById("set-time").value.trim();
@@ -1625,36 +1744,121 @@ document.getElementById("settings-form").addEventListener("submit", async (e) =>
     showToast(t("toast.time_invalid"), true);
     return;
   }
+  const pProv = document.getElementById("set-primary-provider").value;
+  const fProv = document.getElementById("set-fallback-provider").value;
+  const pModel = document.getElementById("set-model").value.trim();
+  const fModel = fProv === "none" ? "" : document.getElementById("set-fallback-model").value.trim();
+  const nBaseUrl = document.getElementById("set-nvidia-base-url").value.trim();
+  const payload = {
+    ui_language: state.lang,
+    scheduler_enabled: document.getElementById("set-sched-enabled").checked,
+    schedule_preset: document.getElementById("set-preset").value,
+    schedule_timezone: document.getElementById("set-tz").value.trim(),
+    schedule_time_hhmm: timeVal,
+    llm_primary_provider: pProv,
+    llm_primary_model: pModel,
+    llm_fallback_provider: fProv,
+    llm_fallback_model: fModel,
+    nvidia_base_url: nBaseUrl,
+    gemini_thinking_level: document.getElementById("set-thinking").value,
+    gemini_daily_request_cap: Number(document.getElementById("set-gemini-cap").value),
+    eodhd_daily_units_cap: Number(document.getElementById("set-eodhd-cap").value),
+    notifications_enabled: document.getElementById("set-notify-enabled").checked,
+    notify_mode: document.getElementById("set-notify-mode").value,
+    pushover_device: document.getElementById("set-pushover-device").value.trim(),
+    pushover_priority: Number(document.getElementById("set-pushover-priority").value),
+    pushover_high_priority_on_action: document.getElementById("set-pushover-high-action").checked,
+    external_base_url: document.getElementById("set-external-base-url").value.trim(),
+    tr_import_enabled: document.getElementById("set-tr-import-enabled").checked,
+    tr_import_disable_sold: document.getElementById("set-tr-disable-sold").checked,
+    tr_import_include_funds: document.getElementById("set-tr-include-funds").checked,
+  };
+  if (pProv === "gemini" && pModel) payload.gemini_model = pModel;
+  if (pProv === "nvidia" && pModel) payload.nvidia_model = pModel;
+  if (fProv === "gemini" && fModel) payload.gemini_fallback_model = fModel;
+  if (fProv === "nvidia" && fModel && pProv !== "nvidia") payload.nvidia_model = fModel;
+
   try {
     await api("/api/v1/settings", {
       method: "POST",
-      body: JSON.stringify({
-        ui_language: state.lang,
-        scheduler_enabled: document.getElementById("set-sched-enabled").checked,
-        schedule_preset: document.getElementById("set-preset").value,
-        schedule_timezone: document.getElementById("set-tz").value.trim(),
-        schedule_time_hhmm: timeVal,
-        gemini_model: document.getElementById("set-model").value.trim(),
-        gemini_fallback_model: document.getElementById("set-fallback-model").value.trim(),
-        gemini_thinking_level: document.getElementById("set-thinking").value,
-        gemini_daily_request_cap: Number(document.getElementById("set-gemini-cap").value),
-        eodhd_daily_units_cap: Number(document.getElementById("set-eodhd-cap").value),
-        notifications_enabled: document.getElementById("set-notify-enabled").checked,
-        notify_mode: document.getElementById("set-notify-mode").value,
-        pushover_device: document.getElementById("set-pushover-device").value.trim(),
-        pushover_priority: Number(document.getElementById("set-pushover-priority").value),
-        pushover_high_priority_on_action: document.getElementById("set-pushover-high-action").checked,
-        external_base_url: document.getElementById("set-external-base-url").value.trim(),
-        tr_import_enabled: document.getElementById("set-tr-import-enabled").checked,
-        tr_import_disable_sold: document.getElementById("set-tr-disable-sold").checked,
-        tr_import_include_funds: document.getElementById("set-tr-include-funds").checked,
-      }),
+      body: JSON.stringify(payload),
     });
     await loadState();
     showToast(t("toast.settings_saved"));
   } catch (err) {
     showToast(`${err.message}`, true);
   }
+});
+
+async function runSingleLlmTest(provider, explicitModel = "") {
+  const s = (state.data && state.data.settings) || {};
+  const pProv = document.getElementById("set-primary-provider").value;
+  const fProv = document.getElementById("set-fallback-provider").value;
+  const pModel = document.getElementById("set-model").value.trim();
+  const fModel = document.getElementById("set-fallback-model").value.trim();
+  const nBaseUrl = document.getElementById("set-nvidia-base-url").value.trim();
+
+  let model = (explicitModel || "").trim();
+  if (!model) {
+    if (pProv === provider && pModel) model = pModel;
+    else if (fProv === provider && fModel) model = fModel;
+    else model = provider === "nvidia" ? (s.nvidia_model || DEFAULT_MODELS_BY_PROVIDER.nvidia) : (s.gemini_model || DEFAULT_MODELS_BY_PROVIDER.gemini);
+  }
+
+  const provLabel = provider === "nvidia" ? "NVIDIA NIM" : "Google Gemini";
+  const box = document.getElementById("ai-test-result");
+  const buttons = ["btn-test-gemini", "btn-test-nvidia", "btn-test-fallback"].map((id) => document.getElementById(id));
+  buttons.forEach((b) => { if (b) b.disabled = true; });
+  box.className = "ai-test-box";
+  box.innerHTML = `<div class="small mono">${esc(t("toast.llm_testing", { provider: provLabel, model }))}</div>`;
+  showToast(t("toast.llm_testing", { provider: provLabel, model }));
+
+  try {
+    const res = await api("/api/v1/llm/test", {
+      method: "POST",
+      body: JSON.stringify({
+        provider,
+        model,
+        base_url: provider === "nvidia" ? nBaseUrl : "",
+      }),
+    });
+    const r = res.result || {};
+    await loadState();
+    if (r.ok) {
+      box.className = "ai-test-box is-ok";
+      box.innerHTML = `
+        <div><strong>${esc(provLabel)}</strong> · <code>${esc(r.model || model)}</code> ${statusBadge("ok")}</div>
+        <div class="small mono muted">${r.latency_ms || 0} ms · In: ${r.input_tokens || 0} · Out: ${r.output_tokens || 0}${r.thinking_tokens ? ` · Thinking: ${r.thinking_tokens}` : ""}</div>
+      `;
+      showToast(t("toast.llm_ok", { provider: provLabel, model: r.model || model, ms: r.latency_ms || 0 }));
+    } else {
+      box.className = "ai-test-box is-error";
+      box.innerHTML = `
+        <div><strong>${esc(provLabel)}</strong> · <code>${esc(r.model || model)}</code> ${statusBadge("error")}</div>
+        <div class="small">${esc(r.error || "Unknown error")}</div>
+      `;
+      showToast(t("toast.llm_err", { provider: provLabel, model: r.model || model, err: (r.error || "").slice(0, 110) }), true);
+    }
+  } catch (err) {
+    box.className = "ai-test-box is-error";
+    box.innerHTML = `
+      <div><strong>${esc(provLabel)}</strong> · <code>${esc(model)}</code> ${statusBadge("error")}</div>
+      <div class="small">${esc(err.message)}</div>
+    `;
+    showToast(`${err.message}`, true);
+  } finally {
+    buttons.forEach((b) => { if (b) b.disabled = false; });
+    syncAiModelInputs({ swapIfMismatched: false });
+  }
+}
+
+document.getElementById("btn-test-gemini").addEventListener("click", () => runSingleLlmTest("gemini"));
+document.getElementById("btn-test-nvidia").addEventListener("click", () => runSingleLlmTest("nvidia"));
+document.getElementById("btn-test-fallback").addEventListener("click", () => {
+  const fProv = document.getElementById("set-fallback-provider").value;
+  if (fProv === "none") return;
+  const fModel = document.getElementById("set-fallback-model").value.trim();
+  runSingleLlmTest(fProv, fModel);
 });
 
 document.getElementById("btn-scan-import").addEventListener("click", async () => {

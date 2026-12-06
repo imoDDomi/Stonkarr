@@ -22,8 +22,8 @@ from app.evidence import (
     select_balanced_macro,
     select_balanced_stock_evidence,
 )
-from app.http_utils import HttpResponse, UnsafeUrlError, validate_public_url
-from app.llm import analyze_with_gemini, simulate_demo_analysis
+from app.http_utils import HttpResponse, SseResponse, UnsafeUrlError, validate_public_url
+from app.llm import analyze_with_gemini, analyze_with_llm, resolve_llm_config, simulate_demo_analysis
 from app.notifications import dispatch_report_notifications, format_daily_digest, send_pushover
 from app.providers import (
     calculate_eodhd_budget_projection,
@@ -405,6 +405,88 @@ class TestLLMRetryAndScoring(unittest.TestCase):
         self.assertIn("Timeout", res["model_used"])
         self.assertEqual(len([u for u in calls if "gemini-3.8-flash" in u]), 1)
         self.assertEqual(len([u for u in calls if "gemini-3.5-flash-lite" in u]), 1)
+
+    def test_nvidia_sse_streaming_json_and_cross_provider_fallback(self) -> None:
+        # 1. Konfigurationsaufloesung (Cross-Provider NVIDIA -> Gemini)
+        cfg = resolve_llm_config(
+            {
+                "llm_primary_provider": "nvidia",
+                "llm_primary_model": "nvidia/nemotron-3-ultra-550b-a55b",
+                "llm_fallback_provider": "gemini",
+                "llm_fallback_model": "gemini-3.8-flash",
+                "nvidia_base_url": "https://integrate.api.nvidia.com/v1/",
+            }
+        )
+        self.assertEqual(cfg["primary_provider"], "nvidia")
+        self.assertEqual(cfg["primary_model"], "nvidia/nemotron-3-ultra-550b-a55b")
+        self.assertEqual(cfg["fallback_provider"], "gemini")
+        self.assertEqual(cfg["gemini_model"], "gemini-3.8-flash")
+        self.assertEqual(cfg["nvidia_base_url"], "https://integrate.api.nvidia.com/v1")
+
+        # 2. NVIDIA NIM SSE-Stream mit reasoning_content + Markdown-JSON sauber geparst
+        sse_events = [
+            json.dumps({"choices": [{"delta": {"reasoning_content": "Analyzing balance sheet and filings... "}}]}),
+            json.dumps({"choices": [{"delta": {"content": "```json\n{\"market_regime_summary\": \"NVIDIA OK\", "}}]}),
+            json.dumps({"choices": [{"delta": {"content": "\"stock_analyses\": [], \"new_ideas\": []}\n```"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 120, "completion_tokens": 45}}),
+        ]
+
+        def fake_sse_ok(url: str, **kwargs):
+            return SseResponse(url=url, status=200, content_type="text/event-stream", elapsed_ms=180, events=sse_events, raw_body=b"")
+
+        with mock.patch("app.llm.fetch_sse_stream", side_effect=fake_sse_ok):
+            res_nv = analyze_with_llm(
+                {"generated_at": "2026-12-06T04:00:00Z", "macro": {}, "stocks": [], "evidence": []},
+                primary_provider="nvidia",
+                primary_model="nvidia/nemotron-3-ultra-550b-a55b",
+                fallback_provider="gemini",
+                fallback_model="gemini-3.8-flash",
+                nvidia_api_key="nvapi-FAKE123456",
+                gemini_api_key="AIzaFAKE123456",
+            )
+        self.assertTrue(res_nv["ok"])
+        self.assertEqual(res_nv["provider_used"], "nvidia")
+        self.assertEqual(res_nv["parsed"]["market_regime_summary"], "NVIDIA OK")
+        self.assertEqual(res_nv["input_tokens"], 120)
+        self.assertGreater(res_nv["thinking_tokens"], 0)
+
+        # 3. Cross-Provider-Fallback: NVIDIA Timeout -> automatisch Gemini
+        def fake_sse_timeout(url: str, **kwargs):
+            raise TimeoutError("The read operation timed out")
+
+        def fake_gemini_fb(url: str, **kwargs):
+            body = json.dumps(
+                {
+                    "candidates": [
+                        {
+                            "finishReason": "STOP",
+                            "content": {
+                                "parts": [
+                                    {"text": json.dumps({"market_regime_summary": "Gemini Fallback OK", "stock_analyses": [], "new_ideas": []})}
+                                ]
+                            },
+                        }
+                    ],
+                    "usageMetadata": {"promptTokenCount": 60, "candidatesTokenCount": 25, "thoughtsTokenCount": 10},
+                }
+            ).encode("utf-8")
+            return HttpResponse(url=url, status=200, body=body, content_type="application/json", elapsed_ms=55)
+
+        with mock.patch("app.llm.fetch_sse_stream", side_effect=fake_sse_timeout), \
+             mock.patch("app.llm.fetch_url", side_effect=fake_gemini_fb):
+            res_fb = analyze_with_llm(
+                {"generated_at": "2026-12-06T04:00:00Z", "macro": {}, "stocks": [], "evidence": []},
+                primary_provider="nvidia",
+                primary_model="nvidia/nemotron-3-ultra-550b-a55b",
+                fallback_provider="gemini",
+                fallback_model="gemini-3.8-flash",
+                nvidia_api_key="nvapi-FAKE123456",
+                gemini_api_key="AIzaFAKE123456",
+            )
+        self.assertTrue(res_fb["ok"])
+        self.assertTrue(res_fb.get("fallback_used"))
+        self.assertEqual(res_fb["provider_used"], "gemini")
+        self.assertIn("Fallback via gemini", res_fb["model_used"])
+        self.assertEqual(res_fb["parsed"]["market_regime_summary"], "Gemini Fallback OK")
 
     def test_scoring_rules_t04_t07_t10_t26_t27(self) -> None:
         packet = {
@@ -862,6 +944,11 @@ class TestHTTPServerEndToEnd(unittest.TestCase):
                     with urllib.request.urlopen(f"{base}{pub_path}", timeout=3) as r:
                         self.assertEqual(r.status, 200, msg=f"Failed {pub_path}")
                         self.assertGreater(len(r.read()), 10)
+                req_head = urllib.request.Request(f"{base}/icon.png", method="HEAD")
+                with urllib.request.urlopen(req_head, timeout=3) as r:
+                    self.assertEqual(r.status, 200)
+                    self.assertEqual(r.headers.get("Content-Type"), "image/png")
+                    self.assertGreater(int(r.headers.get("Content-Length", "0")), 1000)
 
                 # 2. Geschuetzte Route liefert 401 vor Login
                 with self.assertRaises(urllib.error.HTTPError) as err_ctx:
@@ -1000,6 +1087,83 @@ class TestHTTPServerEndToEnd(unittest.TestCase):
                         )
                 self.assertEqual(len(pushed), 1)
                 self.assertEqual(pushed[0][1]["url"], f"http://192.168.178.50:8088/?run={run_data['id']}")
+
+                # 7b. Separate KI-Tests fuer Gemini & NVIDIA NIM + manueller Live-Lauf mit Pushover
+                req_keys = urllib.request.Request(
+                    f"{base}/api/v1/secrets",
+                    data=json.dumps({"gemini_api_key": "AIzaDUMMYKEY123456", "nvidia_api_key": "nvapi-DUMMYKEY123456"}).encode("utf-8"),
+                    headers=auth_headers,
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_keys, timeout=5) as r:
+                    self.assertEqual(r.status, 200)
+                    sec_summary = json.loads(r.read().decode("utf-8"))["secrets"]
+                    self.assertTrue(sec_summary["nvidia_api_key"]["configured"])
+                    self.assertNotIn("DUMMYKEY", sec_summary["nvidia_api_key"]["masked"])
+
+                def fake_ping_llm(provider, api_key, *, model, **kwargs):
+                    return {
+                        "ok": True,
+                        "provider_used": provider,
+                        "model_used": model,
+                        "latency_ms": 123,
+                        "input_tokens": 20,
+                        "output_tokens": 12,
+                        "thinking_tokens": 4,
+                    }
+
+                with mock.patch("app.server.ping_llm_provider", side_effect=fake_ping_llm):
+                    for prov, mod in (("gemini", "gemini-3.8-flash"), ("nvidia", "nvidia/nemotron-3-ultra-550b-a55b")):
+                        req_t = urllib.request.Request(
+                            f"{base}/api/v1/llm/test",
+                            data=json.dumps({"provider": prov, "model": mod}).encode("utf-8"),
+                            headers=auth_headers,
+                            method="POST",
+                        )
+                        with urllib.request.urlopen(req_t, timeout=5) as r:
+                            self.assertEqual(r.status, 200)
+                            td_res = json.loads(r.read().decode("utf-8"))
+                            self.assertTrue(td_res["result"]["ok"])
+                            self.assertEqual(td_res["result"]["provider"], prov)
+                            self.assertEqual(td_res["result"]["model"], mod)
+
+                # SSRF-Schutz blockiert interne nvidia_base_url
+                req_bad_url = urllib.request.Request(
+                    f"{base}/api/v1/llm/test",
+                    data=json.dumps({"provider": "nvidia", "model": "x", "base_url": "http://127.0.0.1:9999/v1"}).encode("utf-8"),
+                    headers=auth_headers,
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ssrf_ctx:
+                    urllib.request.urlopen(req_bad_url, timeout=5)
+                self.assertEqual(ssrf_ctx.exception.code, 400)
+
+                def fake_live_llm(pkt, **kwargs):
+                    res = simulate_demo_analysis(pkt)
+                    res["provider_used"] = kwargs.get("primary_provider", "gemini")
+                    res["model_used"] = kwargs.get("primary_model", "gemini-3.8-flash")
+                    return res
+
+                with mock.patch("app.server.build_live_evidence_packet", side_effect=lambda d, s: build_demo_evidence_packet(d)), \
+                     mock.patch("app.server.analyze_with_llm", side_effect=fake_live_llm), \
+                     mock.patch("app.notifications.send_pushover", side_effect=fake_push):
+                    req_live = urllib.request.Request(
+                        f"{base}/api/v1/runs",
+                        data=json.dumps({"mode": "live"}).encode("utf-8"),
+                        headers=auth_headers,
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req_live, timeout=10) as r:
+                        self.assertEqual(r.status, 201)
+                        live_res = json.loads(r.read().decode("utf-8"))
+                        live_id = live_res["run"]["id"]
+                        self.assertEqual(len(live_res["notifications"]), 1)
+                        self.assertEqual(live_res["notifications"][0]["status"], "sent")
+                        self.assertEqual(
+                            live_res["notifications"][0]["url"],
+                            f"http://192.168.178.50:8088/?run={live_id}",
+                        )
+                self.assertEqual(len(pushed), 2)
 
                 # 8. Trade-Republic CSV Watch-Ordner Scan via API (und sofortige Loeschung)
                 watch_csv = imp_dir / "auto.csv"

@@ -80,8 +80,14 @@ LOW_QUALITY_SEO_DOMAINS = {
 DEFAULT_SETTINGS: Dict[str, Any] = {
     "language": "de",
     "app_mode": "observation",  # Beobachtungsbetrieb (vorlaeufige Signale)
+    "llm_primary_provider": "gemini",  # gemini | nvidia
+    "llm_primary_model": "",  # leer -> nutzt gemini_model oder nvidia_model je nach Provider
+    "llm_fallback_provider": "gemini",  # none | gemini | nvidia
+    "llm_fallback_model": "",  # leer -> nutzt gemini_fallback_model oder nvidia_model
     "gemini_model": "gemini-3.8-flash",
     "gemini_fallback_model": "gemini-3.5-flash-lite",
+    "nvidia_model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "nvidia_base_url": "https://integrate.api.nvidia.com/v1",
     "gemini_thinking_level": "HIGH",
     "gemini_daily_request_cap": 8,
     "eodhd_daily_units_cap": 20,

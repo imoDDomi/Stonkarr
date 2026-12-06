@@ -4,7 +4,9 @@ ARG BUILD_SHA=dev
 
 LABEL org.opencontainers.image.title="Stonkarr" \
       org.opencontainers.image.description="Self-hosted daily equity intelligence & briefing assistant (5D/20D) for Unraid" \
-      org.opencontainers.image.licenses="MIT"
+      org.opencontainers.image.licenses="MIT" \
+      net.unraid.docker.webui="http://[IP]:[PORT:8080]" \
+      net.unraid.docker.icon="http://127.0.0.1:8088/icon.png"
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \

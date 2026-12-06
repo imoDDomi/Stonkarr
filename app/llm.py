@@ -1,15 +1,75 @@
-"""Gemini REST-Adapter (1 Retry auf 503 + transparentes Fallback-Modell) und Demo-Simulator."""
+"""Multi-Provider KI-Adapter (Google Gemini + NVIDIA NIM / OpenAI-kompatibel mit SSE-Streaming) & Demo-Simulator."""
 
 from __future__ import annotations
 
 import json
+import re
 import time
 import urllib.parse
 from typing import Any, Dict, List
 
-from .http_utils import fetch_url
+from .http_utils import fetch_sse_stream, fetch_url
 
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
+NVIDIA_DEFAULT_BASE_URL = "https://integrate.api.nvidia.com/v1"
+SUPPORTED_LLM_PROVIDERS = ("gemini", "nvidia")
+
+OPENAI_ANALYSIS_SCHEMA_HINT = """
+OUTPUT FORMAT (STRICT JSON ONLY — NO markdown code fences, NO prose outside JSON):
+{
+  "market_regime_summary": "string",
+  "stock_analyses": [
+    {
+      "symbol": "string (exact symbol from stocks[])",
+      "event_status": "bestaetigt|angekuendigt|wiederholt|widerspruechlich|kein_neues_ereignis",
+      "cited_evidence_ids": ["EV-001"],
+      "observed_facts": ["string"],
+      "magnitude_vs_company_size": "string",
+      "horizon_5d": {
+        "direction": "positiv|neutral|negativ|unklar",
+        "catalyst_summary": "string",
+        "thesis": "string",
+        "priced_in_assessment": "string"
+      },
+      "horizon_20d": {
+        "direction": "positiv|neutral|negativ|unklar",
+        "catalyst_summary": "string",
+        "thesis": "string",
+        "priced_in_assessment": "string"
+      },
+      "strongest_counterargument": "string",
+      "invalidation_condition": "string",
+      "scenarios": {"bull": "string", "base": "string", "bear": "string"},
+      "criteria_assessment": {
+        "event_reliability": 0,
+        "economic_link_and_magnitude": 0,
+        "novelty_vs_expectations": 0,
+        "price_basis_usable": 0
+      },
+      "thesis_broken_risk": false,
+      "suggested_action": "Halten|Verkauf pruefen|Aufstockung pruefen|Kauf pruefen|Beobachten|Abwarten|Nicht bewertbar",
+      "missing_data_notes": "string"
+    }
+  ],
+  "new_ideas": [
+    {
+      "company_name": "string",
+      "ticker_hint": "string",
+      "cited_evidence_ids": ["EV-001"],
+      "why_affected": "string",
+      "horizon_5d_view": "string",
+      "horizon_20d_view": "string",
+      "key_risk": "string"
+    }
+  ]
+}
+Every criteria_assessment integer MUST be 0, 1, or 2. Keep all enum strings verbatim!
+""".strip()
+
+OPENAI_PING_SCHEMA_HINT = (
+    'Return ONLY a single valid JSON object (no markdown fences, no explanation): '
+    '{"status": "ok", "region_note": "nvidia-nim", "schema_ok": true}'
+)
 
 PING_SCHEMA: Dict[str, Any] = {
     "type": "OBJECT",
@@ -265,6 +325,7 @@ def _call_gemini(
         "ok": True,
         "http_status": resp.status,
         "attempts": attempts,
+        "provider_used": "gemini",
         "model_used": model,
         "latency_ms": total_latency_ms,
         "parsed": parsed,
@@ -272,6 +333,336 @@ def _call_gemini(
         "output_tokens": extracted["output_tokens"],
         "thinking_tokens": extracted["thinking_tokens"],
         "finish_reason": extracted["finish_reason"],
+    }
+
+
+def _extract_json_object(raw_text: str) -> Any:
+    """Extrahiert ein JSON-Objekt auch wenn Reasoning-Modelle <think>-Tags oder Markdown-Fences ausgeben."""
+    cleaned = (raw_text or "").strip()
+    cleaned = re.sub(r"<think>.*?</think>", "", cleaned, flags=re.S | re.I).strip()
+    if "<think>" in cleaned.lower():
+        cleaned = re.sub(r"<think>.*$", "", cleaned, flags=re.S | re.I).strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.I)
+        cleaned = re.sub(r"\s*```\s*$", "", cleaned).strip()
+    if not cleaned:
+        raise ValueError("Leere Antwort vom Modell erhalten.")
+    try:
+        return json.loads(cleaned)
+    except json.JSONDecodeError:
+        idx = cleaned.find("{")
+        if idx == -1:
+            raise
+        obj, _ = json.JSONDecoder().raw_decode(cleaned[idx:])
+        return obj
+
+
+def _parse_openai_stream_response(sse_resp: Any) -> Dict[str, Any]:
+    """Fuegt SSE-Chunks (oder Plain-JSON-Fallback) eines OpenAI-kompatiblen Endpoints zusammen."""
+    content_parts: List[str] = []
+    reasoning_parts: List[str] = []
+    finish_reason = ""
+    input_tokens = 0
+    output_tokens = 0
+    thinking_tokens = 0
+
+    def _consume_usage(usage: Any) -> None:
+        nonlocal input_tokens, output_tokens, thinking_tokens
+        if not isinstance(usage, dict):
+            return
+        if usage.get("prompt_tokens") is not None:
+            input_tokens = int(usage.get("prompt_tokens") or 0)
+        if usage.get("completion_tokens") is not None:
+            output_tokens = int(usage.get("completion_tokens") or 0)
+        details = usage.get("completion_tokens_details") or {}
+        if isinstance(details, dict) and details.get("reasoning_tokens") is not None:
+            thinking_tokens = int(details.get("reasoning_tokens") or 0)
+
+    if sse_resp.events:
+        for ev in sse_resp.events:
+            try:
+                chunk = json.loads(ev)
+            except Exception:
+                continue
+            if not isinstance(chunk, dict):
+                continue
+            _consume_usage(chunk.get("usage"))
+            choices = chunk.get("choices") or []
+            if not choices or not isinstance(choices[0], dict):
+                continue
+            c0 = choices[0]
+            if c0.get("finish_reason"):
+                finish_reason = str(c0["finish_reason"])
+            delta = c0.get("delta") or {}
+            if isinstance(delta, dict):
+                if delta.get("content"):
+                    content_parts.append(str(delta["content"]))
+                rc = delta.get("reasoning_content") or delta.get("reasoning")
+                if rc:
+                    reasoning_parts.append(str(rc))
+    elif sse_resp.raw_body:
+        data = json.loads(sse_resp.text())
+        _consume_usage(data.get("usage"))
+        choices = data.get("choices") or []
+        if choices and isinstance(choices[0], dict):
+            c0 = choices[0]
+            finish_reason = str(c0.get("finish_reason") or "")
+            msg = c0.get("message") or {}
+            if isinstance(msg, dict):
+                if msg.get("content"):
+                    content_parts.append(str(msg["content"]))
+                rc = msg.get("reasoning_content") or msg.get("reasoning")
+                if rc:
+                    reasoning_parts.append(str(rc))
+
+    reasoning_text = "".join(reasoning_parts)
+    if thinking_tokens == 0 and reasoning_text:
+        thinking_tokens = max(1, len(reasoning_text) // 4)
+
+    return {
+        "text": "".join(content_parts).strip(),
+        "reasoning_text": reasoning_text,
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "thinking_tokens": thinking_tokens,
+        "finish_reason": finish_reason,
+    }
+
+
+def _call_openai_compatible(
+    api_key: str,
+    *,
+    model: str,
+    base_url: str = NVIDIA_DEFAULT_BASE_URL,
+    provider_label: str = "nvidia",
+    thinking_level: str = "HIGH",
+    system_instruction: str,
+    user_text: str,
+    schema_hint: str,
+    max_tokens: int = 16384,
+    read_timeout: float = 65.0,
+    total_timeout: float = 165.0,
+    max_retries: int = 1,
+) -> Dict[str, Any]:
+    """Ruft NVIDIA NIM / OpenAI-kompatible Chat-Completions mit SSE-Streaming auf."""
+    clean_base = (base_url or NVIDIA_DEFAULT_BASE_URL).strip().rstrip("/")
+    url = f"{clean_base}/chat/completions"
+    level = (thinking_level or "HIGH").upper()
+    if level not in ("LOW", "MEDIUM", "HIGH"):
+        level = "HIGH"
+
+    full_system = f"{system_instruction}\n\n{schema_hint}".strip()
+    payload: Dict[str, Any] = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": full_system},
+            {"role": "user", "content": user_text},
+        ],
+        "temperature": 0.25 if level != "LOW" else 0.1,
+        "max_tokens": int(max_tokens),
+        "stream": True,
+    }
+    if "nemotron" in model.lower():
+        payload["chat_template_kwargs"] = {"enable_thinking": level != "LOW"}
+
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+
+    total_latency_ms = 0
+    attempts = 0
+    backoff_seconds = (2.5, 5.5)
+    sse_resp = None
+    last_net_err = ""
+    timed_out = False
+
+    for attempt in range(max_retries + 1):
+        attempts = attempt + 1
+        started = time.monotonic()
+        try:
+            sse_resp = fetch_sse_stream(
+                url,
+                method="POST",
+                headers=headers,
+                json_body=payload,
+                timeout=read_timeout,
+                total_timeout=total_timeout,
+            )
+            total_latency_ms += sse_resp.elapsed_ms
+        except Exception as exc:
+            elapsed = int((time.monotonic() - started) * 1000)
+            total_latency_ms += elapsed
+            err_msg = str(exc)
+            timed_out = isinstance(exc, TimeoutError) or "timed out" in err_msg.lower()
+            last_net_err = err_msg
+            sse_resp = None
+            print(
+                f"[llm] [{provider_label}] {model} network/timeout error after {elapsed} ms (attempt {attempts}): {err_msg}",
+                flush=True,
+            )
+            break
+
+        # Manche Gateways akzeptieren kein chat_template_kwargs -> einmal sauber ohne wiederholen
+        if sse_resp.status == 400 and "chat_template_kwargs" in payload:
+            payload.pop("chat_template_kwargs", None)
+            print(f"[llm] [{provider_label}] {model} rejected chat_template_kwargs (HTTP 400) – retrying without...", flush=True)
+            started_retry = time.monotonic()
+            try:
+                sse_resp = fetch_sse_stream(
+                    url,
+                    method="POST",
+                    headers=headers,
+                    json_body=payload,
+                    timeout=read_timeout,
+                    total_timeout=total_timeout,
+                )
+                total_latency_ms += sse_resp.elapsed_ms
+                attempts += 1
+            except Exception as exc:
+                total_latency_ms += int((time.monotonic() - started_retry) * 1000)
+                last_net_err = str(exc)
+                timed_out = isinstance(exc, TimeoutError) or "timed out" in last_net_err.lower()
+                sse_resp = None
+                break
+
+        if sse_resp.status in (502, 503, 504, 429) and attempt < max_retries:
+            print(f"[llm] [{provider_label}] {model} returned HTTP {sse_resp.status} (attempt {attempts}) – retrying once...", flush=True)
+            time.sleep(backoff_seconds[min(attempt, len(backoff_seconds) - 1)])
+            continue
+        break
+
+    if sse_resp is None:
+        return {
+            "ok": False,
+            "http_status": 0,
+            "timed_out": timed_out,
+            "attempts": attempts,
+            "provider_used": provider_label,
+            "model_used": model,
+            "latency_ms": total_latency_ms,
+            "error": f"{'Timeout' if timed_out else 'Netzwerkfehler'} nach {round(total_latency_ms / 1000.0, 1)}s auf {model}: {last_net_err}",
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "thinking_tokens": 0,
+        }
+
+    if sse_resp.status != 200:
+        err_preview = sse_resp.text()[:350]
+        return {
+            "ok": False,
+            "http_status": sse_resp.status,
+            "timed_out": False,
+            "attempts": attempts,
+            "provider_used": provider_label,
+            "model_used": model,
+            "latency_ms": total_latency_ms,
+            "error": f"HTTP {sse_resp.status} (nach {attempts} Versuch(en) auf {model}): {err_preview}",
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "thinking_tokens": 0,
+        }
+
+    try:
+        extracted = _parse_openai_stream_response(sse_resp)
+    except Exception as exc:
+        return {
+            "ok": False,
+            "http_status": sse_resp.status,
+            "attempts": attempts,
+            "provider_used": provider_label,
+            "model_used": model,
+            "latency_ms": total_latency_ms,
+            "error": f"Stream-Auswertung fehlgeschlagen: {exc}",
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "thinking_tokens": 0,
+        }
+
+    try:
+        parsed = _extract_json_object(extracted["text"])
+        if not isinstance(parsed, dict):
+            raise ValueError("JSON-Antwort muss ein Objekt sein.")
+    except Exception as exc:
+        return {
+            "ok": False,
+            "http_status": sse_resp.status,
+            "attempts": attempts,
+            "provider_used": provider_label,
+            "model_used": model,
+            "latency_ms": total_latency_ms,
+            "error": f"JSON-Parsing fehlgeschlagen: {exc}; Rohantwort: {extracted['text'][:200]}",
+            "input_tokens": extracted["input_tokens"],
+            "output_tokens": extracted["output_tokens"],
+            "thinking_tokens": extracted["thinking_tokens"],
+        }
+
+    return {
+        "ok": True,
+        "http_status": sse_resp.status,
+        "attempts": attempts,
+        "provider_used": provider_label,
+        "model_used": model,
+        "latency_ms": total_latency_ms,
+        "parsed": parsed,
+        "input_tokens": extracted["input_tokens"],
+        "output_tokens": extracted["output_tokens"],
+        "thinking_tokens": extracted["thinking_tokens"],
+        "finish_reason": extracted["finish_reason"],
+    }
+
+
+def resolve_llm_config(settings: Dict[str, Any]) -> Dict[str, str]:
+    """Loest Primär- und Fallback-KI-Konfiguration abwaertskompatibel aus den Einstellungen auf."""
+    primary_provider = str(settings.get("llm_primary_provider", "gemini")).strip().lower()
+    if primary_provider not in SUPPORTED_LLM_PROVIDERS:
+        primary_provider = "gemini"
+
+    fallback_provider = str(settings.get("llm_fallback_provider", "gemini")).strip().lower()
+    if fallback_provider not in ("none", *SUPPORTED_LLM_PROVIDERS):
+        fallback_provider = "none"
+
+    gemini_model = str(settings.get("gemini_model", "gemini-3.8-flash")).strip() or "gemini-3.8-flash"
+    gemini_fallback = str(settings.get("gemini_fallback_model", "gemini-3.5-flash-lite")).strip()
+    nvidia_model = str(settings.get("nvidia_model", "nvidia/nemotron-3-ultra-550b-a55b")).strip() or "nvidia/nemotron-3-ultra-550b-a55b"
+    nvidia_base_url = str(settings.get("nvidia_base_url", NVIDIA_DEFAULT_BASE_URL)).strip().rstrip("/") or NVIDIA_DEFAULT_BASE_URL
+
+    primary_model = str(settings.get("llm_primary_model", "")).strip()
+    if not primary_model:
+        primary_model = nvidia_model if primary_provider == "nvidia" else gemini_model
+
+    fallback_model = str(settings.get("llm_fallback_model", "")).strip()
+    if fallback_provider == "none":
+        fallback_model = ""
+    elif not fallback_model:
+        if fallback_provider == "nvidia":
+            fallback_model = nvidia_model
+        else:
+            fallback_model = gemini_fallback or gemini_model
+
+    # Effektiv konfigurierte Einzelmodelle fuer gezielte Provider-Tests
+    eff_gemini_model = (
+        primary_model if primary_provider == "gemini"
+        else (fallback_model if fallback_provider == "gemini" and fallback_model else gemini_model)
+    )
+    eff_nvidia_model = (
+        primary_model if primary_provider == "nvidia"
+        else (fallback_model if fallback_provider == "nvidia" and fallback_model else nvidia_model)
+    )
+
+    thinking = str(settings.get("gemini_thinking_level", "HIGH")).strip().upper()
+    if thinking not in ("LOW", "MEDIUM", "HIGH"):
+        thinking = "HIGH"
+
+    return {
+        "primary_provider": primary_provider,
+        "primary_model": primary_model,
+        "fallback_provider": fallback_provider,
+        "fallback_model": fallback_model,
+        "gemini_model": eff_gemini_model,
+        "nvidia_model": eff_nvidia_model,
+        "nvidia_base_url": nvidia_base_url,
+        "thinking_level": thinking,
     }
 
 
@@ -286,6 +677,45 @@ def ping_gemini_model(api_key: str, *, model: str = "gemini-3.8-flash", thinking
         timeout=25.0,
         max_503_retries=0,
     )
+
+
+def ping_nvidia_model(
+    api_key: str,
+    *,
+    model: str = "nvidia/nemotron-3-ultra-550b-a55b",
+    base_url: str = NVIDIA_DEFAULT_BASE_URL,
+    thinking_level: str = "LOW",
+) -> Dict[str, Any]:
+    return _call_openai_compatible(
+        api_key,
+        model=model,
+        base_url=base_url,
+        provider_label="nvidia",
+        thinking_level="LOW",
+        system_instruction="Reply strictly as a single valid JSON object.",
+        user_text="Health check: confirm you can return valid JSON now.",
+        schema_hint=OPENAI_PING_SCHEMA_HINT,
+        max_tokens=1024,
+        read_timeout=35.0,
+        total_timeout=45.0,
+        max_retries=0,
+    )
+
+
+def ping_llm_provider(
+    provider: str,
+    api_key: str,
+    *,
+    model: str,
+    thinking_level: str = "LOW",
+    base_url: str = NVIDIA_DEFAULT_BASE_URL,
+) -> Dict[str, Any]:
+    prov = (provider or "").strip().lower()
+    if prov == "gemini":
+        return ping_gemini_model(api_key, model=model, thinking_level=thinking_level)
+    if prov == "nvidia":
+        return ping_nvidia_model(api_key, model=model, base_url=base_url, thinking_level=thinking_level)
+    raise ValueError(f"Unbekannter KI-Anbieter: {provider!r}")
 
 
 def build_analysis_prompt(evidence_packet: Dict[str, Any]) -> str:
@@ -334,6 +764,107 @@ def build_analysis_prompt(evidence_packet: Dict[str, Any]) -> str:
     )
 
 
+def _build_system_instruction(lang: str) -> str:
+    if (lang or "en").lower() == "de":
+        return (
+            "Du bist ein nuechterner, faktenstrenger Finanzanalyst fuer einen Privatanleger. "
+            "Eine Nachricht belegt zunaechst das Ereignis, nicht automatisch die zukuenftige Kursrichtung. "
+            "Antworte auf Deutsch und strikt gemaess JSON-Schema."
+        )
+    return (
+        "You are a sober, evidence-strict financial analyst for a private investor. "
+        "News verifies an event first, not automatically the future stock direction. "
+        "Write all free-text analysis in clear English while strictly adhering to the JSON schema enums."
+    )
+
+
+def analyze_with_llm(
+    evidence_packet: Dict[str, Any],
+    *,
+    primary_provider: str = "gemini",
+    primary_model: str = "gemini-3.8-flash",
+    fallback_provider: str = "gemini",
+    fallback_model: str = "gemini-3.5-flash-lite",
+    thinking_level: str = "HIGH",
+    gemini_api_key: str = "",
+    nvidia_api_key: str = "",
+    nvidia_base_url: str = NVIDIA_DEFAULT_BASE_URL,
+) -> Dict[str, Any]:
+    """Fuehrt die KI-Analyse ueber Gemini oder NVIDIA NIM aus – inkl. optionalem Cross-Provider-Fallback."""
+    lang = str(evidence_packet.get("language", "en")).lower()
+    system_instruction = _build_system_instruction(lang)
+    prompt = build_analysis_prompt(evidence_packet)
+
+    def _invoke(provider: str, model: str, *, is_fallback: bool) -> Dict[str, Any]:
+        if provider == "gemini":
+            return _call_gemini(
+                gemini_api_key,
+                model=model,
+                thinking_level=thinking_level,
+                system_instruction=system_instruction,
+                user_text=prompt,
+                response_schema=ANALYSIS_RESPONSE_SCHEMA,
+                timeout=95.0 if is_fallback else 85.0,
+                max_503_retries=1,
+            )
+        if provider == "nvidia":
+            return _call_openai_compatible(
+                nvidia_api_key,
+                model=model,
+                base_url=nvidia_base_url,
+                provider_label="nvidia",
+                thinking_level=thinking_level,
+                system_instruction=system_instruction,
+                user_text=prompt,
+                schema_hint=OPENAI_ANALYSIS_SCHEMA_HINT,
+                max_tokens=16384,
+                read_timeout=65.0,
+                total_timeout=180.0 if is_fallback else 150.0,
+                max_retries=1,
+            )
+        raise ValueError(f"Unbekannter KI-Anbieter: {provider!r}")
+
+    p_prov = (primary_provider or "gemini").strip().lower()
+    p_mod = (primary_model or "").strip()
+    print(f"[llm] Calling primary {p_prov}:{p_mod} (thinking={thinking_level}, prompt={len(prompt)} chars)...", flush=True)
+    result = _invoke(p_prov, p_mod, is_fallback=False)
+    result.setdefault("provider_used", p_prov)
+
+    fb_prov = (fallback_provider or "none").strip().lower()
+    fb_mod = (fallback_model or "").strip()
+    fb_key = nvidia_api_key if fb_prov == "nvidia" else (gemini_api_key if fb_prov == "gemini" else "")
+    same_target = fb_prov == p_prov and fb_mod == p_mod
+    should_fallback = (
+        not result.get("ok")
+        and fb_prov in SUPPORTED_LLM_PROVIDERS
+        and bool(fb_mod)
+        and not same_target
+        and (
+            result.get("http_status") in (500, 502, 503, 504, 429, 404, 0)
+            or bool(result.get("timed_out"))
+            or "JSON-Parsing" in str(result.get("error", ""))
+        )
+    )
+    if should_fallback:
+        reason_tag = "Timeout" if result.get("timed_out") else f"HTTP {result.get('http_status', '?')}"
+        if not fb_key:
+            result["error"] = f"{result.get('error')} | Fallback {fb_prov}:{fb_mod} uebersprungen (kein API-Key hinterlegt)."
+        else:
+            print(f"[llm] Primary {p_prov}:{p_mod} failed ({reason_tag}) -> falling back to {fb_prov}:{fb_mod}...", flush=True)
+            fb_res = _invoke(fb_prov, fb_mod, is_fallback=True)
+            fb_res["latency_ms"] = int(result.get("latency_ms", 0)) + int(fb_res.get("latency_ms", 0))
+            if fb_res.get("ok"):
+                fb_res["provider_used"] = fb_prov
+                fb_res["model_used"] = f"{fb_mod} (Fallback via {fb_prov} nach {reason_tag} auf {p_prov}:{p_mod})"
+                fb_res["fallback_used"] = True
+                result = fb_res
+            else:
+                result["error"] = f"{result.get('error')} | Fallback {fb_prov}:{fb_mod} ebenfalls fehlgeschlagen: {fb_res.get('error')}"
+
+    result["prompt_preview"] = prompt[:4000]
+    return result
+
+
 def analyze_with_gemini(
     api_key: str,
     evidence_packet: Dict[str, Any],
@@ -342,65 +873,15 @@ def analyze_with_gemini(
     thinking_level: str = "HIGH",
     fallback_model: str = "gemini-3.5-flash-lite",
 ) -> Dict[str, Any]:
-    lang = str(evidence_packet.get("language", "en")).lower()
-    if lang == "de":
-        system_instruction = (
-            "Du bist ein nuechterner, faktenstrenger Finanzanalyst fuer einen Privatanleger. "
-            "Eine Nachricht belegt zunaechst das Ereignis, nicht automatisch die zukuenftige Kursrichtung. "
-            "Antworte auf Deutsch und strikt gemaess JSON-Schema."
-        )
-    else:
-        system_instruction = (
-            "You are a sober, evidence-strict financial analyst for a private investor. "
-            "News verifies an event first, not automatically the future stock direction. "
-            "Write all free-text analysis in clear English while strictly adhering to the JSON schema enums."
-        )
-    prompt = build_analysis_prompt(evidence_packet)
-    print(f"[llm] Calling primary model {model} (thinking={thinking_level}, prompt={len(prompt)} chars)...", flush=True)
-    result = _call_gemini(
-        api_key,
-        model=model,
+    return analyze_with_llm(
+        evidence_packet,
+        primary_provider="gemini",
+        primary_model=model,
+        fallback_provider="gemini" if (fallback_model or "").strip() else "none",
+        fallback_model=fallback_model,
         thinking_level=thinking_level,
-        system_instruction=system_instruction,
-        user_text=prompt,
-        response_schema=ANALYSIS_RESPONSE_SCHEMA,
-        timeout=85.0,
-        max_503_retries=1,
+        gemini_api_key=api_key,
     )
-
-    fb = (fallback_model or "").strip()
-    should_fallback = (
-        not result.get("ok")
-        and bool(fb)
-        and fb != model
-        and (
-            result.get("http_status") in (500, 502, 503, 504, 429, 0)
-            or bool(result.get("timed_out"))
-        )
-    )
-    if should_fallback:
-        reason_tag = "Timeout" if result.get("timed_out") else f"HTTP {result.get('http_status', '?')}"
-        print(f"[llm] Primary {model} failed ({reason_tag}) -> falling back to {fb}...", flush=True)
-        fb_res = _call_gemini(
-            api_key,
-            model=fb,
-            thinking_level=thinking_level,
-            system_instruction=system_instruction,
-            user_text=prompt,
-            response_schema=ANALYSIS_RESPONSE_SCHEMA,
-            timeout=95.0,
-            max_503_retries=1,
-        )
-        fb_res["latency_ms"] = int(result.get("latency_ms", 0)) + int(fb_res.get("latency_ms", 0))
-        if fb_res.get("ok"):
-            fb_res["model_used"] = f"{fb} (Fallback nach {reason_tag} auf {model})"
-            fb_res["fallback_used"] = True
-            result = fb_res
-        else:
-            result["error"] = f"{result.get('error')} | Fallback {fb} ebenfalls fehlgeschlagen: {fb_res.get('error')}"
-
-    result["prompt_preview"] = prompt[:4000]
-    return result
 
 
 def simulate_demo_analysis(evidence_packet: Dict[str, Any]) -> Dict[str, Any]:

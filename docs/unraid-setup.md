@@ -71,6 +71,7 @@ chown -R 99:100 /mnt/cache/appdata/stonkarr
 - **Repository:** `ghcr.io/<your-github-user>/stonkarr:stable`
 - **Extra Parameters:** `--restart=unless-stopped --memory=1g --cpus=2`
 - **WebUI:** `http://[IP]:[PORT:8080]`
+- **Icon URL** *(toggle **Advanced View** top right)*: `http://127.0.0.1:8088/icon.png` *(or `http://<UNRAID-IP>:8088/icon.png` — served directly by Stonkarr without auth, so it works even with a private GitHub repository; adjust `8088` if you change the Host Port)*
 - **Port:** Container `8080` → Host `8088` (`TCP`)
 - **Path 1:** Container `/data` → Host `/mnt/cache/appdata/stonkarr/data` (`RW`) *(keep on local cache/pool, never SMB/NFS)*
 - **Path 2:** Container `/secrets` → Host `/mnt/cache/appdata/stonkarr/secrets` (`RW`)

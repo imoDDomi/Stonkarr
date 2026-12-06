@@ -767,38 +767,75 @@ def run_provider_health_checks(
         results.append(res)
 
     if _want("gemini_api"):
-        from .llm import ping_gemini_model
+        from .llm import ping_gemini_model, resolve_llm_config
 
+        cfg = resolve_llm_config(settings)
         g_key = secrets.get("gemini_api_key")
-        model = str(settings.get("gemini_model", "gemini-3.8-flash"))
-        thinking = str(settings.get("gemini_thinking_level", "HIGH"))
+        model = cfg["gemini_model"]
         if simulate:
-            res = db.save_provider_check(provider="gemini_api", category="llm", status="ok", mode="demo", latency_ms=420, units_used=0, summary=f"Demo: {model} OK.", details={})
+            res = db.save_provider_check(provider="gemini_api", category="llm", status="ok", mode="demo", latency_ms=420, units_used=0, summary=f"Demo: {model} OK.", details={"model": model})
         elif not g_key:
-            res = db.save_provider_check(provider="gemini_api", category="llm", status="skipped", mode="live", latency_ms=0, units_used=0, summary="Kein Gemini-API-Key hinterlegt.", details={})
+            res = db.save_provider_check(provider="gemini_api", category="llm", status="skipped", mode="live", latency_ms=0, units_used=0, summary="Kein Gemini-API-Key hinterlegt.", details={"model": model})
         else:
             ping = ping_gemini_model(g_key, model=model, thinking_level="LOW")
-            fb_model = str(settings.get("gemini_fallback_model", "gemini-3.5-flash-lite")).strip()
-            used_model = model
-            if not ping.get("ok") and fb_model and fb_model != model:
-                fb_ping = ping_gemini_model(g_key, model=fb_model, thinking_level="LOW")
-                if fb_ping.get("ok"):
-                    ping = {
-                        **fb_ping,
-                        "latency_ms": int(ping.get("latency_ms", 0)) + int(fb_ping.get("latency_ms", 0)),
-                        "fallback_note": f"{model} -> Fallback {fb_model} OK",
-                    }
-                    used_model = fb_model
-            db.record_usage("gemini", units=1, requests=1, input_tokens=int(ping.get("input_tokens", 0)), output_tokens=int(ping.get("output_tokens", 0)), thinking_tokens=int(ping.get("thinking_tokens", 0)))
+            db.record_usage(
+                "gemini",
+                units=1,
+                requests=1,
+                input_tokens=int(ping.get("input_tokens", 0)),
+                output_tokens=int(ping.get("output_tokens", 0)),
+                thinking_tokens=int(ping.get("thinking_tokens", 0)),
+            )
             res = db.save_provider_check(
-                provider="gemini_api", category="llm", status="ok" if ping.get("ok") else "error", mode="live",
-                latency_ms=int(ping.get("latency_ms", 0)), units_used=1,
+                provider="gemini_api",
+                category="llm",
+                status="ok" if ping.get("ok") else "error",
+                mode="live",
+                latency_ms=int(ping.get("latency_ms", 0)),
+                units_used=1,
                 summary=(
-                    f"{ping.get('fallback_note') or (used_model + ' OK')} in {ping['latency_ms']} ms."
+                    f"{model} OK in {ping['latency_ms']} ms."
                     if ping.get("ok")
-                    else f"Gemini Fehler: {' '.join(str(ping.get('error', '')).split())[:180]}"
+                    else f"Gemini Fehler ({model}): {' '.join(str(ping.get('error', '')).split())[:180]}"
                 ),
-                details={"model": used_model},
+                details={"model": model, "provider": "gemini"},
+            )
+        results.append(res)
+
+    if _want("nvidia_api"):
+        from .llm import ping_nvidia_model, resolve_llm_config
+
+        cfg = resolve_llm_config(settings)
+        n_key = secrets.get("nvidia_api_key")
+        model = cfg["nvidia_model"]
+        base_url = cfg["nvidia_base_url"]
+        if simulate:
+            res = db.save_provider_check(provider="nvidia_api", category="llm", status="ok", mode="demo", latency_ms=510, units_used=0, summary=f"Demo: {model} OK.", details={"model": model})
+        elif not n_key:
+            res = db.save_provider_check(provider="nvidia_api", category="llm", status="skipped", mode="live", latency_ms=0, units_used=0, summary="Kein NVIDIA-NIM-API-Key hinterlegt.", details={"model": model})
+        else:
+            ping = ping_nvidia_model(n_key, model=model, base_url=base_url, thinking_level="LOW")
+            db.record_usage(
+                "nvidia",
+                units=1,
+                requests=1,
+                input_tokens=int(ping.get("input_tokens", 0)),
+                output_tokens=int(ping.get("output_tokens", 0)),
+                thinking_tokens=int(ping.get("thinking_tokens", 0)),
+            )
+            res = db.save_provider_check(
+                provider="nvidia_api",
+                category="llm",
+                status="ok" if ping.get("ok") else "error",
+                mode="live",
+                latency_ms=int(ping.get("latency_ms", 0)),
+                units_used=1,
+                summary=(
+                    f"{model} OK in {ping['latency_ms']} ms."
+                    if ping.get("ok")
+                    else f"NVIDIA Fehler ({model}): {' '.join(str(ping.get('error', '')).split())[:180]}"
+                ),
+                details={"model": model, "provider": "nvidia", "base_url": base_url},
             )
         results.append(res)
 

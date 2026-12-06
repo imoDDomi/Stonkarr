@@ -11,6 +11,7 @@ from .config import SECRETS_PATH
 
 KNOWN_SECRET_KEYS = (
     "gemini_api_key",
+    "nvidia_api_key",
     "eodhd_api_key",
     "alpaca_api_key",
     "alpaca_api_secret",
@@ -20,6 +21,7 @@ KNOWN_SECRET_KEYS = (
 
 ENV_FALLBACK_MAP = {
     "gemini_api_key": "GEMINI_API_KEY",
+    "nvidia_api_key": "NVIDIA_API_KEY",
     "eodhd_api_key": "EODHD_API_KEY",
     "alpaca_api_key": "ALPACA_API_KEY",
     "alpaca_api_secret": "ALPACA_API_SECRET",
