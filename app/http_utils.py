@@ -205,11 +205,12 @@ def fetch_sse_stream(
     method: str = "POST",
     headers: Optional[Dict[str, str]] = None,
     json_body: Optional[Any] = None,
-    timeout: float = 65.0,
-    total_timeout: float = 165.0,
-    max_bytes: int = 4 * 1024 * 1024,
+    timeout: float = 75.0,
+    total_timeout: float = 360.0,
+    max_bytes: int = 8 * 1024 * 1024,
     validate_ssrf: bool = True,
     allow_private: bool = False,
+    progress_label: str = "",
 ) -> SseResponse:
     """Liest eine SSRF-/TLS-gepruefte Server-Sent-Events-Antwort (oder JSON-Fallback) zeilenweise."""
     if validate_ssrf:
@@ -244,9 +245,19 @@ def fetch_sse_stream(
             if "text/event-stream" in ctype.lower():
                 events: List[str] = []
                 total_read = 0
+                last_log = started
                 while True:
-                    if time.monotonic() > deadline:
-                        raise TimeoutError(f"SSE stream exceeded total timeout of {int(total_timeout)}s")
+                    now_m = time.monotonic()
+                    if now_m > deadline:
+                        raise TimeoutError(
+                            f"SSE stream exceeded total timeout of {int(total_timeout)}s ({len(events)} chunks received)"
+                        )
+                    if progress_label and (now_m - last_log) >= 30.0:
+                        print(
+                            f"[llm] {progress_label} streaming... {int(now_m - started)}s elapsed ({len(events)} chunks)",
+                            flush=True,
+                        )
+                        last_log = now_m
                     raw_line = resp.readline(256 * 1024)
                     if not raw_line:
                         break

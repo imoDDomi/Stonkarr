@@ -522,6 +522,8 @@ def _call_openai_compatible(
         level = "HIGH"
 
     full_system = f"{system_instruction}\n\n{schema_hint}".strip()
+    if level == "MEDIUM":
+        full_system += "\nKeep internal reasoning concise (2-3 brief checks per stock) so you output the complete JSON promptly."
     payload: Dict[str, Any] = {
         "model": model,
         "messages": [
@@ -558,6 +560,7 @@ def _call_openai_compatible(
                 json_body=payload,
                 timeout=read_timeout,
                 total_timeout=total_timeout,
+                progress_label=f"[{provider_label}] {model}",
             )
             total_latency_ms += sse_resp.elapsed_ms
         except Exception as exc:
@@ -573,28 +576,37 @@ def _call_openai_compatible(
             )
             break
 
-        # Manche Gateways akzeptieren kein chat_template_kwargs -> einmal sauber ohne wiederholen
-        if sse_resp.status == 400 and "chat_template_kwargs" in payload:
-            payload.pop("chat_template_kwargs", None)
-            print(f"[llm] [{provider_label}] {model} rejected chat_template_kwargs (HTTP 400) – retrying without...", flush=True)
-            started_retry = time.monotonic()
-            try:
-                sse_resp = fetch_sse_stream(
-                    url,
-                    method="POST",
-                    headers=headers,
-                    json_body=payload,
-                    timeout=read_timeout,
-                    total_timeout=total_timeout,
-                )
-                total_latency_ms += sse_resp.elapsed_ms
-                attempts += 1
-            except Exception as exc:
-                total_latency_ms += int((time.monotonic() - started_retry) * 1000)
-                last_net_err = str(exc)
-                timed_out = isinstance(exc, TimeoutError) or "timed out" in last_net_err.lower()
-                sse_resp = None
-                break
+        # Manche Gateways akzeptieren kein chat_template_kwargs oder niedrigere max_tokens -> einmal sauber anpassen
+        if sse_resp.status == 400 and ("chat_template_kwargs" in payload or int(payload.get("max_tokens", 0)) > 16384):
+            err_low = sse_resp.text()[:300].lower()
+            changed = False
+            if "chat_template_kwargs" in payload and ("chat_template" in err_low or "extra" in err_low or "unknown" in err_low or "max_tokens" not in err_low):
+                payload.pop("chat_template_kwargs", None)
+                changed = True
+            if int(payload.get("max_tokens", 0)) > 16384 and ("max_tokens" in err_low or "context" in err_low or not changed):
+                payload["max_tokens"] = 16384
+                changed = True
+            if changed:
+                print(f"[llm] [{provider_label}] {model} returned HTTP 400 – retrying with compatible payload (max_tokens={payload.get('max_tokens')})...", flush=True)
+                started_retry = time.monotonic()
+                try:
+                    sse_resp = fetch_sse_stream(
+                        url,
+                        method="POST",
+                        headers=headers,
+                        json_body=payload,
+                        timeout=read_timeout,
+                        total_timeout=total_timeout,
+                        progress_label=f"[{provider_label}] {model}",
+                    )
+                    total_latency_ms += sse_resp.elapsed_ms
+                    attempts += 1
+                except Exception as exc:
+                    total_latency_ms += int((time.monotonic() - started_retry) * 1000)
+                    last_net_err = str(exc)
+                    timed_out = isinstance(exc, TimeoutError) or "timed out" in last_net_err.lower()
+                    sse_resp = None
+                    break
 
         if sse_resp.status in (502, 503, 504, 429) and attempt < max_retries:
             print(f"[llm] [{provider_label}] {model} returned HTTP {sse_resp.status} (attempt {attempts}) – retrying once...", flush=True)
@@ -648,6 +660,13 @@ def _call_openai_compatible(
             "output_tokens": 0,
             "thinking_tokens": 0,
         }
+
+    print(
+        f"[llm] [{provider_label}] {model} stream completed in {total_latency_ms} ms "
+        f"(finish={extracted.get('finish_reason') or '?'}, content={len(extracted.get('text', ''))} chars, "
+        f"reasoning={len(extracted.get('reasoning_text', ''))} chars)",
+        flush=True,
+    )
 
     try:
         parsed = _extract_json_object(extracted["text"])
@@ -948,7 +967,7 @@ def ping_gemini_model(api_key: str, *, model: str = "gemini-3.8-flash", thinking
         system_instruction="Reply strictly in the given JSON schema.",
         user_text="Return status='ok', schema_ok=true and a short region_note.",
         response_schema=PING_SCHEMA,
-        timeout=25.0,
+        timeout=35.0,
         max_503_retries=0,
     )
 
@@ -1034,7 +1053,7 @@ def build_analysis_prompt(evidence_packet: Dict[str, Any]) -> str:
         + "8. Set thesis_broken_risk=true ONLY for an evidenced thesis break or major negative risk.\n"
         + "9. 'new_ideas': up to 3 POSITIVE buy/watch opportunities outside 'stocks', ONLY when directly supported by provided evidence (no negative crisis news as an investment idea; otherwise return []).\n\n"
         + "DATA PACKET (JSON):\n"
-        + json.dumps(compact_payload, ensure_ascii=False, indent=2)
+        + json.dumps(compact_payload, ensure_ascii=False, separators=(",", ":"))
     )
 
 
@@ -1078,10 +1097,12 @@ def analyze_with_llm(
                 system_instruction=system_instruction,
                 user_text=prompt,
                 response_schema=ANALYSIS_RESPONSE_SCHEMA,
-                timeout=95.0 if is_fallback else 85.0,
+                timeout=120.0 if is_fallback else 105.0,
                 max_503_retries=1,
             )
         if provider == "nvidia":
+            lvl = (thinking_level or "HIGH").upper()
+            nv_max_tokens = 32768 if lvl == "HIGH" else (24576 if lvl == "MEDIUM" else 16384)
             return _call_openai_compatible(
                 nvidia_api_key,
                 model=model,
@@ -1091,9 +1112,9 @@ def analyze_with_llm(
                 system_instruction=system_instruction,
                 user_text=prompt,
                 schema_hint=OPENAI_ANALYSIS_SCHEMA_HINT,
-                max_tokens=16384,
-                read_timeout=65.0,
-                total_timeout=180.0 if is_fallback else 150.0,
+                max_tokens=nv_max_tokens,
+                read_timeout=75.0,
+                total_timeout=360.0,
                 max_retries=1,
             )
         raise ValueError(f"Unbekannter KI-Anbieter: {provider!r}")
@@ -1120,11 +1141,16 @@ def analyze_with_llm(
         )
     )
     if should_fallback:
-        reason_tag = "Timeout" if result.get("timed_out") else f"HTTP {result.get('http_status', '?')}"
+        reason_tag = "Timeout" if result.get("timed_out") else (
+            "JSON-Fehler" if "JSON-Parsing" in str(result.get("error", "")) else f"HTTP {result.get('http_status', '?')}"
+        )
         if not fb_key:
             result["error"] = f"{result.get('error')} | Fallback {fb_prov}:{fb_mod} uebersprungen (kein API-Key hinterlegt)."
         else:
-            print(f"[llm] Primary {p_prov}:{p_mod} failed ({reason_tag}) -> falling back to {fb_prov}:{fb_mod}...", flush=True)
+            print(
+                f"[llm] Primary {p_prov}:{p_mod} failed ({reason_tag}: {str(result.get('error', ''))[:220]}) -> falling back to {fb_prov}:{fb_mod}...",
+                flush=True,
+            )
             fb_res = _invoke(fb_prov, fb_mod, is_fallback=True)
             fb_res["latency_ms"] = int(result.get("latency_ms", 0)) + int(fb_res.get("latency_ms", 0))
             if fb_res.get("ok"):
