@@ -496,6 +496,79 @@ class TestLLMRetryAndScoring(unittest.TestCase):
         self.assertIn("Fallback via gemini", res_fb["model_used"])
         self.assertEqual(res_fb["parsed"]["market_regime_summary"], "Gemini Fallback OK")
 
+    def test_nvidia_parallel_batching_merges_stocks_in_order(self) -> None:
+        stocks = [
+            {"symbol": f"S{i}", "name": f"Stock {i}", "evidence_ids": [f"EV-00{i}"]}
+            for i in range(1, 8)
+        ]
+        evidence = [
+            {
+                "evidence_id": f"EV-00{i}",
+                "related_symbol": f"S{i}",
+                "source_name": "Reuters",
+                "source_type": "news",
+                "title": f"News for S{i}",
+                "published_at": "2026-12-06",
+                "snippet": f"Details S{i}",
+                "headline_only": False,
+                "likely_paywall": False,
+            }
+            for i in range(1, 8)
+        ]
+        pkt = {
+            "generated_at": "2026-12-06T12:00:00Z",
+            "language": "de",
+            "macro": {"regime": "neutral"},
+            "macro_evidence_ids": [],
+            "stocks": stocks,
+            "evidence": evidence,
+        }
+        seen_batches: list[list[str]] = []
+
+        def fake_sse_batch(url: str, *, json_body=None, **kwargs):
+            user_msg = json_body["messages"][1]["content"]
+            data_str = user_msg.split("DATA PACKET (JSON):\n", 1)[1]
+            sub = json.loads(data_str)
+            syms = [s["symbol"] for s in sub["stocks"]]
+            seen_batches.append(syms)
+            out_obj = {
+                "market_regime_summary": "Makro OK" if "S1" in syms else "",
+                "stock_analyses": [{"symbol": sym, "suggested_action": "Halten"} for sym in syms],
+                "new_ideas": [{"company_name": "ASML", "ticker_hint": "ASML"}] if "S1" in syms else [],
+            }
+            ev = json.dumps(
+                {
+                    "choices": [{"delta": {"content": json.dumps(out_obj)}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 50, "completion_tokens": 30},
+                }
+            )
+            return SseResponse(url=url, status=200, content_type="text/event-stream", elapsed_ms=20, events=[ev], raw_body=b"")
+
+        progress_msgs: list[str] = []
+        with mock.patch("app.llm.fetch_sse_stream", side_effect=fake_sse_batch), \
+             mock.patch("app.llm.time.sleep", return_value=None):
+            res = analyze_with_llm(
+                pkt,
+                primary_provider="nvidia",
+                primary_model="nvidia/nemotron-3-ultra-550b-a55b",
+                fallback_provider="none",
+                fallback_model="",
+                thinking_level="HIGH",
+                nvidia_api_key="nvapi-FAKE123456",
+                timeout_seconds=1200.0,
+                progress_callback=progress_msgs.append,
+            )
+        self.assertTrue(res["ok"])
+        self.assertEqual(len(seen_batches), 3)
+        self.assertTrue(any("3/3" in m for m in progress_msgs))
+        self.assertEqual([a["symbol"] for a in res["parsed"]["stock_analyses"]], [f"S{i}" for i in range(1, 8)])
+        self.assertEqual(res["parsed"]["market_regime_summary"], "Makro OK")
+        self.assertEqual(len(res["parsed"]["new_ideas"]), 1)
+        self.assertEqual(res["input_tokens"], 150)
+        self.assertEqual(res["output_tokens"], 90)
+        self.assertEqual(resolve_llm_config({})["timeout_minutes"], "20")
+        self.assertEqual(resolve_llm_config({"llm_timeout_minutes": 999})["timeout_minutes"], "60")
+
     def test_dynamic_llm_model_discovery_gemini_and_nvidia(self) -> None:
         clear_models_cache()
         calls: list[str] = []
@@ -1264,6 +1337,58 @@ class TestHTTPServerEndToEnd(unittest.TestCase):
                             f"http://192.168.178.50:8088/?run={live_id}",
                         )
                 self.assertEqual(len(pushed), 2)
+
+                # 7c. Asynchroner Lauf (202 Accepted + Status-Polling ohne Browser-Timeout)
+                req_async = urllib.request.Request(
+                    f"{base}/api/v1/runs",
+                    data=json.dumps({"mode": "demo", "async": True}).encode("utf-8"),
+                    headers=auth_headers,
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_async, timeout=5) as r:
+                    self.assertEqual(r.status, 202)
+                    acc = json.loads(r.read().decode("utf-8"))
+                    self.assertTrue(acc["accepted"])
+
+                async_done = None
+                for _ in range(30):
+                    req_st = urllib.request.Request(f"{base}/api/v1/runs/status", headers=auth_headers, method="GET")
+                    with urllib.request.urlopen(req_st, timeout=5) as r:
+                        st = json.loads(r.read().decode("utf-8"))
+                        if not st.get("running"):
+                            async_done = st
+                            break
+                    threading.Event().wait(0.05)
+                self.assertIsNotNone(async_done)
+                self.assertEqual(async_done["error"], "")
+                self.assertIsNotNone(async_done["run_id"])
+
+                # 7d. Einstellbares KI-Timeout (Standard 20 Min., gueltig 1..60) & active_run im State
+                req_to_ok = urllib.request.Request(
+                    f"{base}/api/v1/settings",
+                    data=json.dumps({"llm_timeout_minutes": 25}).encode("utf-8"),
+                    headers=auth_headers,
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_to_ok, timeout=5) as r:
+                    self.assertEqual(r.status, 200)
+                    self.assertEqual(json.loads(r.read().decode("utf-8"))["settings"]["llm_timeout_minutes"], 25)
+
+                req_to_bad = urllib.request.Request(
+                    f"{base}/api/v1/settings",
+                    data=json.dumps({"llm_timeout_minutes": 999}).encode("utf-8"),
+                    headers=auth_headers,
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as to_ctx:
+                    urllib.request.urlopen(req_to_bad, timeout=5)
+                self.assertEqual(to_ctx.exception.code, 400)
+
+                req_state2 = urllib.request.Request(f"{base}/api/v1/state", headers=auth_headers, method="GET")
+                with urllib.request.urlopen(req_state2, timeout=5) as r:
+                    st2 = json.loads(r.read().decode("utf-8"))
+                    self.assertIn("active_run", st2)
+                    self.assertFalse(st2["active_run"]["running"])
 
                 # 8. Trade-Republic CSV Watch-Ordner Scan via API (und sofortige Loeschung)
                 watch_csv = imp_dir / "auto.csv"

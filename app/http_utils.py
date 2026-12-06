@@ -253,8 +253,10 @@ def fetch_sse_stream(
                             f"SSE stream exceeded total timeout of {int(total_timeout)}s ({len(events)} chunks received)"
                         )
                     if progress_label and (now_m - last_log) >= 30.0:
+                        elapsed_s = max(1.0, now_m - started)
+                        rate = len(events) / elapsed_s
                         print(
-                            f"[llm] {progress_label} streaming... {int(now_m - started)}s elapsed ({len(events)} chunks)",
+                            f"[llm] {progress_label} streaming... {int(elapsed_s)}s elapsed ({len(events)} chunks, ~{rate:.1f}/s)",
                             flush=True,
                         )
                         last_log = now_m

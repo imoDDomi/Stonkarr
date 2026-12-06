@@ -98,6 +98,16 @@
 
     <main class="container">
       <div id="toast" class="toast hidden" role="status"></div>
+      <div id="live-run-banner" class="run-banner hidden" role="status" aria-live="polite">
+        <div class="run-banner-left">
+          <span class="status-dot is-pulsing" aria-hidden="true"></span>
+          <div>
+            <strong id="live-run-banner-title">Live briefing running…</strong>
+            <div id="live-run-banner-phase" class="small muted"></div>
+          </div>
+        </div>
+        <span id="live-run-banner-timer" class="pill mono">00:00</span>
+      </div>
 
       <!-- TAB 1: TODAY -->
       <section id="tab-today" class="tab-panel active">
@@ -477,7 +487,7 @@
                   <input id="set-fallback-model-custom" class="hidden" type="text" placeholder="e.g. deepseek-ai/deepseek-v4.1-flash" autocomplete="off" />
                 </div>
               </div>
-              <div class="grid-2-tight">
+              <div class="grid-3">
                 <div class="field">
                   <label for="set-thinking">Reasoning</label>
                   <select id="set-thinking">
@@ -485,6 +495,10 @@
                     <option value="MEDIUM">MEDIUM</option>
                     <option value="LOW">LOW</option>
                   </select>
+                </div>
+                <div class="field">
+                  <label for="set-llm-timeout" data-i18n="settings.llm_timeout">AI timeout (min)</label>
+                  <input id="set-llm-timeout" type="number" min="1" max="60" value="20" />
                 </div>
                 <div class="field">
                   <label for="set-eodhd-cap" data-i18n="settings.eodhd_cap">EODHD cap/day</label>

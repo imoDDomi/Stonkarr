@@ -194,6 +194,7 @@ const I18N = {
     "settings.models_loading": "Loading reachable models from API…",
     "settings.models_live": "Live API",
     "settings.models_no_key": "no key",
+    "settings.llm_timeout": "AI timeout (min)",
     "settings.eodhd_cap": "EODHD cap/day",
     "settings.nvidia_base_url": "NVIDIA / OpenAI-compatible API URL",
     "settings.btn_test_gemini": "Test Gemini",
@@ -295,6 +296,9 @@ const I18N = {
     "toast.llm_ok": "{provider} OK ({model}) in {ms} ms.",
     "toast.llm_err": "{provider} error ({model}): {err}",
     "toast.models_refreshed": "Available AI models refreshed.",
+    "run.banner_live": "Live briefing in progress…",
+    "run.banner_sched": "Scheduled daily briefing in progress…",
+    "run.banner_demo": "Demo run in progress…",
     "toast.backup_done": "Backup created: {file}",
     "toast.run_not_found": "Run #{id} not found – showing latest report.",
     "toast.lang_saved": "Language switched to English.",
@@ -492,6 +496,7 @@ const I18N = {
     "settings.models_loading": "Lade erreichbare Modelle von der API…",
     "settings.models_live": "Live-API",
     "settings.models_no_key": "kein Key",
+    "settings.llm_timeout": "KI-Timeout (Min.)",
     "settings.eodhd_cap": "EODHD Limit/Tag",
     "settings.nvidia_base_url": "NVIDIA / OpenAI-kompatible API-URL",
     "settings.btn_test_gemini": "Gemini testen",
@@ -593,6 +598,9 @@ const I18N = {
     "toast.llm_ok": "{provider} OK ({model}) in {ms} ms.",
     "toast.llm_err": "{provider}-Fehler ({model}): {err}",
     "toast.models_refreshed": "Verfuegbare KI-Modelle aktualisiert.",
+    "run.banner_live": "Live-Lauf aktiv…",
+    "run.banner_sched": "Automatischer Tageslauf aktiv…",
+    "run.banner_demo": "Demo-Lauf aktiv…",
     "toast.backup_done": "Backup erstellt: {file}",
     "toast.run_not_found": "Lauf #{id} nicht gefunden – zeige neuesten Bericht.",
     "toast.lang_saved": "Sprache auf Deutsch umgestellt und gespeichert.",
@@ -619,6 +627,9 @@ const state = {
     nvidia: { ok: false, live: false, models: [], error: "" },
   },
   llmModelsLoaded: false,
+  activeRun: null,
+  runPollTimer: null,
+  runTickTimer: null,
 };
 
 function t(key, vars = {}) {
@@ -952,6 +963,11 @@ async function loadState({ preserveSettingsForm = false } = {}) {
       renderSettings();
     }
     renderOps();
+    if (state.data.active_run && state.data.active_run.running) {
+      ensureRunWatcher(state.data.active_run);
+    } else if (!state.runPollTimer) {
+      renderActiveRunBanner(null);
+    }
     if (!state.selectedRunId) {
       const requestedRun = Number(new URLSearchParams(window.location.search).get("run") || "0");
       if (requestedRun > 0) {
@@ -1629,6 +1645,7 @@ function renderSettings() {
   renderAiModelsStatus();
 
   document.getElementById("set-thinking").value = s.gemini_thinking_level || "HIGH";
+  document.getElementById("set-llm-timeout").value = s.llm_timeout_minutes || 20;
   document.getElementById("set-eodhd-cap").value = s.eodhd_daily_units_cap || 20;
   document.getElementById("set-notify-enabled").checked = Boolean(s.notifications_enabled);
   document.getElementById("set-notify-mode").value = s.notify_mode || "daily_digest";
@@ -1723,6 +1740,119 @@ document.getElementById("set-preset").addEventListener("change", (e) => {
   }
 });
 
+function formatDurationMMSS(totalSec) {
+  const s = Math.max(0, Math.floor(Number(totalSec) || 0));
+  const mins = Math.floor(s / 60);
+  const secs = s % 60;
+  return `${pad2(mins)}:${pad2(secs)}`;
+}
+
+function getLiveElapsedSeconds() {
+  if (!state.activeRun || !state.activeRun.running) return 0;
+  const base = Number(state.activeRun.elapsed_seconds || 0);
+  const delta = Math.max(0, Math.floor((Date.now() - (state.activeRun._syncedAtMs || Date.now())) / 1000));
+  return base + delta;
+}
+
+function renderActiveRunBanner(statusObj) {
+  const banner = document.getElementById("live-run-banner");
+  const titleEl = document.getElementById("live-run-banner-title");
+  const phaseEl = document.getElementById("live-run-banner-phase");
+  const timerEl = document.getElementById("live-run-banner-timer");
+  const b1 = document.getElementById("btn-run-demo");
+  const b2 = document.getElementById("btn-run-live");
+  if (!banner) return;
+
+  if (!statusObj || !statusObj.running) {
+    banner.classList.add("hidden");
+    if (b1) b1.disabled = false;
+    if (b2) {
+      b2.disabled = false;
+      b2.textContent = t("today.btn_live");
+    }
+    return;
+  }
+
+  const mmss = formatDurationMMSS(getLiveElapsedSeconds());
+  const isSched = statusObj.trigger_source === "scheduled";
+  const titleKey = statusObj.mode === "demo"
+    ? "run.banner_demo"
+    : (isSched ? "run.banner_sched" : "run.banner_live");
+  titleEl.textContent = t(titleKey);
+  phaseEl.textContent = statusObj.phase || statusObj.model_label || "";
+  timerEl.textContent = mmss;
+  banner.classList.remove("hidden");
+
+  if (b1) b1.disabled = true;
+  if (b2) {
+    b2.disabled = true;
+    b2.textContent = `${t("today.btn_live")} (${mmss})`;
+  }
+}
+
+function stopRunWatcher() {
+  if (state.runPollTimer) {
+    clearInterval(state.runPollTimer);
+    state.runPollTimer = null;
+  }
+  if (state.runTickTimer) {
+    clearInterval(state.runTickTimer);
+    state.runTickTimer = null;
+  }
+  state.activeRun = null;
+  renderActiveRunBanner(null);
+}
+
+function ensureRunWatcher(initialStatus) {
+  if (!initialStatus || !initialStatus.running) {
+    stopRunWatcher();
+    return;
+  }
+  state.activeRun = { ...initialStatus, _syncedAtMs: Date.now() };
+  renderActiveRunBanner(state.activeRun);
+
+  if (!state.runTickTimer) {
+    state.runTickTimer = setInterval(() => {
+      if (state.activeRun && state.activeRun.running) {
+        renderActiveRunBanner(state.activeRun);
+      }
+    }, 1000);
+  }
+
+  if (!state.runPollTimer) {
+    state.runPollTimer = setInterval(async () => {
+      try {
+        const st = await api("/api/v1/runs/status");
+        if (st.running) {
+          state.activeRun = { ...st, _syncedAtMs: Date.now() };
+          renderActiveRunBanner(state.activeRun);
+          return;
+        }
+        stopRunWatcher();
+        if (st.error) {
+          showToast(`${st.error}`, true);
+          await loadState({ preserveSettingsForm: true });
+          return;
+        }
+        await loadState({ preserveSettingsForm: true });
+        if (st.run_id) await selectRun(st.run_id);
+        const notifs = Array.isArray(st.notifications) ? st.notifications : [];
+        const sentNotif = notifs.find((n) => n.status === "sent");
+        const errNotif = notifs.find((n) => n.status === "error");
+        if (errNotif) {
+          showToast(t("toast.run_done_push_err", { err: errNotif.error || "Error" }), true);
+        } else if (sentNotif) {
+          showToast(t("toast.run_done_pushed"));
+        } else {
+          showToast(t("toast.run_done"));
+        }
+      } catch (err) {
+        // Kurze Netzwerkunterbrechung beim Polling ignorieren, naechster Tick versucht es erneut
+      }
+    }, 3000);
+  }
+}
+
 async function startRun(mode) {
   const b1 = document.getElementById("btn-run-demo");
   const b2 = document.getElementById("btn-run-live");
@@ -1730,22 +1860,20 @@ async function startRun(mode) {
   b2.disabled = true;
   showToast(mode === "demo" ? t("toast.demo_start") : t("toast.live_start"));
   try {
-    const res = await api("/api/v1/runs", { method: "POST", body: JSON.stringify({ mode, notify: mode === "live" }) });
-    await loadState();
-    if (res.run && res.run.id) await selectRun(res.run.id);
-    const notifs = Array.isArray(res.notifications) ? res.notifications : [];
-    const sentNotif = notifs.find((n) => n.status === "sent");
-    const errNotif = notifs.find((n) => n.status === "error");
-    if (errNotif) {
-      showToast(t("toast.run_done_push_err", { err: errNotif.error || "Error" }), true);
-    } else if (sentNotif) {
-      showToast(t("toast.run_done_pushed"));
-    } else {
-      showToast(t("toast.run_done"));
+    const useAsync = mode === "live";
+    const res = await api("/api/v1/runs", {
+      method: "POST",
+      body: JSON.stringify({ mode, notify: mode === "live", async: useAsync }),
+    });
+    if (useAsync && res.accepted && res.status) {
+      ensureRunWatcher(res.status);
+      return;
     }
+    await loadState({ preserveSettingsForm: true });
+    if (res.run && res.run.id) await selectRun(res.run.id);
+    showToast(t("toast.run_done"));
   } catch (err) {
     showToast(`${err.message}`, true);
-  } finally {
     b1.disabled = false;
     b2.disabled = false;
   }
@@ -1928,6 +2056,7 @@ document.getElementById("settings-form").addEventListener("submit", async (e) =>
     llm_fallback_model: fModel,
     nvidia_base_url: nBaseUrl,
     gemini_thinking_level: document.getElementById("set-thinking").value,
+    llm_timeout_minutes: Number(document.getElementById("set-llm-timeout").value) || 20,
     eodhd_daily_units_cap: Number(document.getElementById("set-eodhd-cap").value),
     notifications_enabled: document.getElementById("set-notify-enabled").checked,
     notify_mode: document.getElementById("set-notify-mode").value,

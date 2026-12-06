@@ -65,6 +65,19 @@ class AppContext:
         self.demo_mode = demo_mode
         self.run_lock = threading.Lock()
         self.import_lock = threading.Lock()
+        self._run_state_lock = threading.Lock()
+        self._run_state: Dict[str, Any] = {
+            "running": False,
+            "job_id": 0,
+            "mode": "",
+            "trigger_source": "",
+            "model_label": "",
+            "phase": "",
+            "started_mono": 0.0,
+            "run_id": None,
+            "notifications": [],
+            "error": "",
+        }
         self.scheduler = DailyScheduler(
             self.db,
             self.secrets,
@@ -87,6 +100,92 @@ class AppContext:
             notify=True,
         )
 
+    def _set_run_phase(self, phase: str, *, model_label: Optional[str] = None) -> None:
+        with self._run_state_lock:
+            self._run_state["phase"] = phase
+            if model_label is not None:
+                self._run_state["model_label"] = model_label
+
+    def get_run_status(self) -> Dict[str, Any]:
+        with self._run_state_lock:
+            st = dict(self._run_state)
+        started_m = float(st.pop("started_mono", 0.0) or 0.0)
+        st["elapsed_seconds"] = int(time.monotonic() - started_m) if st.get("running") and started_m > 0 else 0
+        return st
+
+    def start_async_run(
+        self,
+        mode: str = "live",
+        *,
+        trigger_source: str = "manual",
+        notify: bool = False,
+        base_url_override: str = "",
+    ) -> Dict[str, Any]:
+        if mode not in ("demo", "live"):
+            raise ValueError("Modus muss 'demo' oder 'live' sein.")
+        if self.demo_mode and mode == "live":
+            raise ValueError("Im Demo-Profil sind Live-Laeufe deaktiviert. Nutze den Demo-Lauf.")
+        model_label = "demo-simulator"
+        if mode == "live":
+            llm_cfg = resolve_llm_config(self.db.get_settings())
+            p_prov = llm_cfg["primary_provider"]
+            model_label = f"{p_prov}:{llm_cfg['primary_model']}"
+            if p_prov == "nvidia" and not self.secrets.get("nvidia_api_key"):
+                raise ValueError(
+                    "Fuer den Live-Lauf mit NVIDIA NIM wird ein NVIDIA-API-Key benoetigt (Tab 'Einstellungen & Push') – "
+                    "oder waehle Google Gemini als Primaer-Anbieter."
+                )
+            if p_prov == "gemini" and not self.secrets.get("gemini_api_key"):
+                raise ValueError(
+                    "Fuer den Live-Lauf mit Google Gemini wird ein Gemini-API-Key benoetigt (Tab 'Einstellungen & Push') – "
+                    "oder waehle NVIDIA NIM als Primaer-Anbieter."
+                )
+
+        with self._run_state_lock:
+            if self._run_state["running"] or self.run_lock.locked():
+                raise RuntimeError("Es laeuft bereits eine Analyse. Bitte kurz warten.")
+            job_id = int(self._run_state.get("job_id", 0)) + 1
+            self._run_state = {
+                "running": True,
+                "job_id": job_id,
+                "mode": mode,
+                "trigger_source": trigger_source,
+                "model_label": model_label,
+                "phase": "Marktdaten & Nachrichten werden gesammelt…" if mode == "live" else "Demo-Lauf startet…",
+                "started_mono": time.monotonic(),
+                "run_id": None,
+                "notifications": [],
+                "error": "",
+            }
+
+        def _worker() -> None:
+            try:
+                saved = self.execute_analysis_run(
+                    mode=mode,
+                    trigger_source=trigger_source,
+                    notify=notify,
+                    base_url_override=base_url_override,
+                    _already_tracked=True,
+                )
+                notifs = saved.pop("_notifications", [])
+                with self._run_state_lock:
+                    self._run_state["running"] = False
+                    self._run_state["phase"] = ""
+                    self._run_state["run_id"] = saved.get("id")
+                    self._run_state["notifications"] = notifs
+                    self._run_state["error"] = ""
+            except Exception as exc:
+                err_txt = self.secrets.redact_text(str(exc))
+                print(f"[run] Async run failed: {err_txt}", flush=True)
+                with self._run_state_lock:
+                    self._run_state["running"] = False
+                    self._run_state["phase"] = ""
+                    self._run_state["error"] = err_txt
+
+        t = threading.Thread(target=_worker, name=f"stonkarr-run-{job_id}", daemon=True)
+        t.start()
+        return self.get_run_status()
+
     def execute_analysis_run(
         self,
         mode: str = "live",
@@ -95,6 +194,7 @@ class AppContext:
         run_date_local: str = "",
         notify: bool = False,
         base_url_override: str = "",
+        _already_tracked: bool = False,
     ) -> Dict[str, Any]:
         if mode not in ("demo", "live"):
             raise ValueError("Modus muss 'demo' oder 'live' sein.")
@@ -104,6 +204,25 @@ class AppContext:
         if not self.run_lock.acquire(blocking=False):
             raise RuntimeError("Es laeuft bereits eine Analyse. Bitte kurz warten.")
 
+        if not _already_tracked:
+            with self._run_state_lock:
+                job_id = int(self._run_state.get("job_id", 0)) + 1
+                self._run_state = {
+                    "running": True,
+                    "job_id": job_id,
+                    "mode": mode,
+                    "trigger_source": trigger_source,
+                    "model_label": "",
+                    "phase": "Marktdaten & Nachrichten werden gesammelt…" if mode == "live" else "Demo-Lauf startet…",
+                    "started_mono": time.monotonic(),
+                    "run_id": None,
+                    "notifications": [],
+                    "error": "",
+                }
+
+        saved_run_id: Optional[int] = None
+        saved_notifs: List[Dict[str, Any]] = []
+        run_error = ""
         try:
             settings = self.db.get_settings()
             llm_cfg = resolve_llm_config(settings)
@@ -113,6 +232,11 @@ class AppContext:
             fallback_model = llm_cfg["fallback_model"]
             nvidia_base_url = llm_cfg["nvidia_base_url"]
             thinking = llm_cfg["thinking_level"]
+            timeout_seconds = float(int(llm_cfg.get("timeout_minutes", "20"))) * 60.0
+            self._set_run_phase(
+                "Marktdaten & Nachrichten werden gesammelt…" if mode == "live" else "Demo-Belege werden erstellt…",
+                model_label=f"{primary_provider}:{primary_model}" if mode == "live" else "demo-simulator",
+            )
 
             if mode == "live":
                 g_key = self.secrets.get("gemini_api_key")
@@ -137,7 +261,7 @@ class AppContext:
                     raise ValueError("Interner Tages-Schutz erreicht (50 Live-Laeufe heute).")
                 t0 = time.monotonic()
                 print(
-                    f"[run] Collecting live market data & news (trigger={trigger_source}, primary={primary_provider}:{primary_model})...",
+                    f"[run] Collecting live market data & news (trigger={trigger_source}, primary={primary_provider}:{primary_model}, timeout={int(timeout_seconds)}s)...",
                     flush=True,
                 )
                 evidence_packet = build_live_evidence_packet(self.db, self.secrets)
@@ -158,6 +282,7 @@ class AppContext:
                 raise RuntimeError("Datenschutz-Schutz ausgeloest: " + "; ".join(leaks))
 
             if mode == "live":
+                self._set_run_phase(f"KI-Analyse laeuft ({primary_provider}: {primary_model})…")
                 llm_res = analyze_with_llm(
                     evidence_packet,
                     primary_provider=primary_provider,
@@ -168,6 +293,8 @@ class AppContext:
                     gemini_api_key=self.secrets.get("gemini_api_key"),
                     nvidia_api_key=self.secrets.get("nvidia_api_key"),
                     nvidia_base_url=nvidia_base_url,
+                    timeout_seconds=timeout_seconds,
+                    progress_callback=lambda msg: self._set_run_phase(msg),
                 )
                 provider_used = str(llm_res.get("provider_used") or primary_provider)
                 if provider_used not in SUPPORTED_LLM_PROVIDERS:
@@ -187,7 +314,7 @@ class AppContext:
             diag = evidence_packet.get("diagnostics", {})
 
             if not llm_res.get("ok"):
-                return self.db.save_analysis_run(
+                err_saved = self.db.save_analysis_run(
                     mode=mode,
                     model_used=actual_model_used,
                     thinking_level=thinking,
@@ -207,7 +334,10 @@ class AppContext:
                     trigger_source=trigger_source,
                     run_date_local=run_date_local,
                 )
+                saved_run_id = err_saved.get("id")
+                return err_saved
 
+            self._set_run_phase("Bericht wird geprueft & gespeichert…")
             scored_report = validate_and_score_report(evidence_packet, llm_res["parsed"])
             saved = self.db.save_analysis_run(
                 mode=mode,
@@ -243,9 +373,21 @@ class AppContext:
                     )
                 except Exception as exc:
                     print(f"[notify] Dispatch failed: {self.secrets.redact_text(str(exc))}", flush=True)
+            saved_run_id = saved.get("id")
+            saved_notifs = notif_results
             saved["_notifications"] = notif_results
             return saved
+        except Exception as exc:
+            run_error = self.secrets.redact_text(str(exc))
+            raise
         finally:
+            if not _already_tracked:
+                with self._run_state_lock:
+                    self._run_state["running"] = False
+                    self._run_state["phase"] = ""
+                    self._run_state["run_id"] = saved_run_id
+                    self._run_state["notifications"] = saved_notifs
+                    self._run_state["error"] = run_error
             self.run_lock.release()
 
 
@@ -256,16 +398,19 @@ def make_handler(ctx: AppContext):
 
         def _send_json(self, data: Any, status: int = HTTPStatus.OK, *, extra_headers: Optional[Dict[str, str]] = None) -> None:
             raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(raw)))
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            if extra_headers:
-                for k, v in extra_headers.items():
-                    self.send_header(k, v)
-            self.end_headers()
-            self.wfile.write(raw)
+            try:
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                if extra_headers:
+                    for k, v in extra_headers.items():
+                        self.send_header(k, v)
+                self.end_headers()
+                self.wfile.write(raw)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
 
         def _send_file(self, path: Path, *, head_only: bool = False) -> None:
             if not path.exists() or not path.is_file():
@@ -276,14 +421,17 @@ def make_handler(ctx: AppContext):
             if content_type.startswith("text/") or content_type.endswith("javascript"):
                 content_type += "; charset=utf-8"
             raw = path.read_bytes()
-            self.send_response(HTTPStatus.OK)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(raw)))
-            self.send_header("Cache-Control", "no-cache")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.end_headers()
-            if not head_only:
-                self.wfile.write(raw)
+            try:
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                if not head_only:
+                    self.wfile.write(raw)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
 
         def _read_json_body(self) -> Dict[str, Any]:
             length = int(self.headers.get("Content-Length", "0") or "0")
@@ -406,6 +554,7 @@ def make_handler(ctx: AppContext):
                         "today_usage": ctx.db.get_today_usage(),
                         "eodhd_projection": calculate_eodhd_budget_projection(stocks, daily_cap=eodhd_cap),
                         "scheduler": ctx.scheduler.status(),
+                        "active_run": ctx.get_run_status(),
                         "forecasts": ctx.db.list_forecasts(limit=60),
                         "forecast_stats": ctx.db.get_forecast_stats(),
                         "notifications": ctx.db.list_notifications(limit=25),
@@ -467,6 +616,10 @@ def make_handler(ctx: AppContext):
                             n_res["error"] = ctx.secrets.redact_text(str(n_res["error"]))
                         out_models["nvidia"] = n_res
                 self._send_json(out_models)
+                return
+
+            if path == "/api/v1/runs/status":
+                self._send_json(ctx.get_run_status())
                 return
 
             if path == "/api/v1/reports/latest":
@@ -568,6 +721,14 @@ def make_handler(ctx: AppContext):
                             body["nvidia_base_url"] = n_url
                         else:
                             body["nvidia_base_url"] = NVIDIA_DEFAULT_BASE_URL
+                    if "llm_timeout_minutes" in body:
+                        try:
+                            tm = int(body.get("llm_timeout_minutes", 20))
+                        except (TypeError, ValueError) as exc:
+                            raise ValueError("llm_timeout_minutes muss eine ganze Zahl zwischen 1 und 60 sein.") from exc
+                        if tm < 1 or tm > 60:
+                            raise ValueError("llm_timeout_minutes muss zwischen 1 und 60 Minuten liegen.")
+                        body["llm_timeout_minutes"] = tm
                     # Synchronisiere Einzelmodell-Felder fuer direkte Provider-Health-Checks
                     cur_settings = ctx.db.get_settings()
                     eff_pp = str(body.get("llm_primary_provider", cur_settings.get("llm_primary_provider", "gemini"))).strip().lower()
@@ -737,10 +898,20 @@ def make_handler(ctx: AppContext):
                 if path == "/api/v1/runs":
                     mode = str(body.get("mode", "demo" if ctx.demo_mode else "live")).strip().lower()
                     notify = bool(body.get("notify", mode == "live"))
+                    run_async = bool(body.get("async", False))
                     settings = ctx.db.get_settings()
                     fallback_origin = ""
                     if not str(settings.get("external_base_url", "")).strip() and not EXTERNAL_BASE_URL:
                         fallback_origin = self._detect_request_base_url()
+                    if run_async:
+                        job = ctx.start_async_run(
+                            mode=mode,
+                            trigger_source="manual",
+                            notify=notify,
+                            base_url_override=fallback_origin,
+                        )
+                        self._send_json({"accepted": True, "status": job}, HTTPStatus.ACCEPTED)
+                        return
                     run = ctx.execute_analysis_run(
                         mode=mode,
                         trigger_source="manual",

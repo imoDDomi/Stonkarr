@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import hashlib
 import json
 import re
 import threading
 import time
 import urllib.parse
-from typing import Any, Dict, List, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .http_utils import fetch_sse_stream, fetch_url
 
@@ -947,6 +948,12 @@ def resolve_llm_config(settings: Dict[str, Any]) -> Dict[str, str]:
     if thinking not in ("LOW", "MEDIUM", "HIGH"):
         thinking = "HIGH"
 
+    try:
+        timeout_min = int(settings.get("llm_timeout_minutes", 20))
+    except (TypeError, ValueError):
+        timeout_min = 20
+    timeout_min = max(1, min(60, timeout_min))
+
     return {
         "primary_provider": primary_provider,
         "primary_model": primary_model,
@@ -956,6 +963,7 @@ def resolve_llm_config(settings: Dict[str, Any]) -> Dict[str, str]:
         "nvidia_model": eff_nvidia_model,
         "nvidia_base_url": nvidia_base_url,
         "thinking_level": thinking,
+        "timeout_minutes": str(timeout_min),
     }
 
 
@@ -1071,6 +1079,192 @@ def _build_system_instruction(lang: str) -> str:
     )
 
 
+def _build_batch_evidence_packet(
+    evidence_packet: Dict[str, Any],
+    batch_stocks: List[Dict[str, Any]],
+    *,
+    include_macro_evidence: bool,
+) -> Dict[str, Any]:
+    """Erstellt ein kompaktes Belegpaket nur fuer die Aktien eines einzelnen Batches."""
+    needed_ids = set()
+    for st in batch_stocks:
+        for eid in st.get("evidence_ids") or []:
+            needed_ids.add(str(eid))
+    if include_macro_evidence:
+        for eid in evidence_packet.get("macro_evidence_ids") or []:
+            needed_ids.add(str(eid))
+
+    batch_evidence = [
+        e for e in (evidence_packet.get("evidence") or [])
+        if str(e.get("evidence_id", "")) in needed_ids
+        or (include_macro_evidence and str(e.get("related_symbol", "")).upper() == "MACRO")
+    ]
+    return {
+        "generated_at": evidence_packet.get("generated_at"),
+        "language": evidence_packet.get("language", "en"),
+        "macro": evidence_packet.get("macro") if include_macro_evidence else {"summary_only": True},
+        "stocks": batch_stocks,
+        "evidence": batch_evidence,
+    }
+
+
+def _analyze_nvidia_batched(
+    evidence_packet: Dict[str, Any],
+    *,
+    nvidia_api_key: str,
+    model: str,
+    nvidia_base_url: str,
+    thinking_level: str,
+    system_instruction: str,
+    timeout_seconds: float = 1200.0,
+    progress_callback: Optional[Callable[[str], None]] = None,
+    batch_size: int = 3,
+    max_workers: int = 6,
+) -> Dict[str, Any]:
+    """Analysiert groessere Depots (>3 Aktien) auf NVIDIA NIM in parallelen 3er-Batches fuer hohen Durchsatz."""
+    stocks = list(evidence_packet.get("stocks") or [])
+    batches: List[List[Dict[str, Any]]] = [stocks[i : i + batch_size] for i in range(0, len(stocks), batch_size)]
+    total_batches = len(batches)
+    lvl = (thinking_level or "HIGH").upper()
+    batch_max_tokens = 16384 if lvl == "HIGH" else (12288 if lvl == "MEDIUM" else 8192)
+    eff_total_timeout = max(60.0, float(timeout_seconds))
+    eff_read_timeout = min(max(120.0, eff_total_timeout / 4.0), 300.0)
+    workers = min(max(1, max_workers), total_batches)
+    print(
+        f"[llm] [nvidia] Splitting {len(stocks)} stocks into {total_batches} parallel batches "
+        f"(size<={batch_size}, workers={workers}, thinking={lvl}, timeout={int(eff_total_timeout)}s) on {model}...",
+        flush=True,
+    )
+    if progress_callback:
+        progress_callback(f"NVIDIA {model}: 0/{total_batches} Batches fertig…")
+    started_all = time.monotonic()
+
+    def _run_batch(idx: int, batch_stocks: List[Dict[str, Any]]) -> Tuple[int, Dict[str, Any]]:
+        if idx > 0:
+            time.sleep(min(idx * 0.35, 2.5))
+        is_first = idx == 0
+        sub_pkt = _build_batch_evidence_packet(evidence_packet, batch_stocks, include_macro_evidence=is_first)
+        sub_prompt = build_analysis_prompt(sub_pkt)
+        concise_rule = (
+            "\n\nBATCH EFFICIENCY RULES:\n"
+            "- Keep each text field concise (1-2 sharp sentences) and max 3 observed_facts per stock.\n"
+            "- Keep internal reasoning brief and focused strictly on the listed stocks.\n"
+        )
+        if not is_first:
+            concise_rule += (
+                f"- This is parallel batch {idx + 1}/{total_batches}. Evaluate ONLY the {len(batch_stocks)} stock(s) in 'stocks'. "
+                'Set "market_regime_summary": "" and "new_ideas": [].\n'
+            )
+        syms = ",".join(str(s.get("symbol", "?")) for s in batch_stocks)
+        res = _call_openai_compatible(
+            nvidia_api_key,
+            model=model,
+            base_url=nvidia_base_url,
+            provider_label=f"nvidia b{idx + 1}/{total_batches} ({syms})",
+            thinking_level=lvl,
+            system_instruction=system_instruction + concise_rule,
+            user_text=sub_prompt,
+            schema_hint=OPENAI_ANALYSIS_SCHEMA_HINT,
+            max_tokens=batch_max_tokens,
+            read_timeout=eff_read_timeout,
+            total_timeout=eff_total_timeout,
+            max_retries=2,
+        )
+        return idx, res
+
+    batch_results: Dict[int, Dict[str, Any]] = {}
+    completed_batches = 0
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        futs = [pool.submit(_run_batch, idx, grp) for idx, grp in enumerate(batches)]
+        for fut in concurrent.futures.as_completed(futs):
+            b_idx, b_res = fut.result()
+            batch_results[b_idx] = b_res
+            completed_batches += 1
+            if progress_callback:
+                progress_callback(f"NVIDIA {model}: {completed_batches}/{total_batches} Batches fertig…")
+
+    wall_ms = int((time.monotonic() - started_all) * 1000)
+    failed = [(idx, batch_results[idx]) for idx in range(total_batches) if not batch_results[idx].get("ok")]
+    if failed:
+        first_idx, first_err = failed[0]
+        any_timeout = any(bool(r.get("timed_out")) for _, r in failed)
+        status_code = int(first_err.get("http_status", 0))
+        return {
+            "ok": False,
+            "http_status": status_code,
+            "timed_out": any_timeout,
+            "attempts": sum(int(r.get("attempts", 1)) for r in batch_results.values()),
+            "provider_used": "nvidia",
+            "model_used": model,
+            "latency_ms": wall_ms,
+            "error": f"Batch {first_idx + 1}/{total_batches} fehlgeschlagen ({len(failed)}/{total_batches}): {first_err.get('error', 'Unbekannter Fehler')}",
+            "input_tokens": sum(int(r.get("input_tokens", 0)) for r in batch_results.values()),
+            "output_tokens": sum(int(r.get("output_tokens", 0)) for r in batch_results.values()),
+            "thinking_tokens": sum(int(r.get("thinking_tokens", 0)) for r in batch_results.values()),
+        }
+
+    # Ergebnisse in exakter urspruenglicher Aktienreihenfolge zusammenfuehren
+    market_regime = ""
+    by_symbol: Dict[str, Dict[str, Any]] = {}
+    extra_analyses: List[Dict[str, Any]] = []
+    merged_ideas: List[Dict[str, Any]] = []
+    seen_ideas: set[str] = set()
+
+    for idx in range(total_batches):
+        parsed = batch_results[idx].get("parsed") or {}
+        if not market_regime and str(parsed.get("market_regime_summary", "")).strip():
+            market_regime = str(parsed.get("market_regime_summary", "")).strip()
+        for item in parsed.get("stock_analyses") or []:
+            if not isinstance(item, dict):
+                continue
+            sym = str(item.get("symbol", "")).upper().strip()
+            if sym and sym not in by_symbol:
+                by_symbol[sym] = item
+            else:
+                extra_analyses.append(item)
+        for idea in parsed.get("new_ideas") or []:
+            if not isinstance(idea, dict):
+                continue
+            key = str(idea.get("company_name", "")).strip().lower()
+            if key and key not in seen_ideas and len(merged_ideas) < 3:
+                seen_ideas.add(key)
+                merged_ideas.append(idea)
+
+    ordered_analyses: List[Dict[str, Any]] = []
+    for st in stocks:
+        sym = str(st.get("symbol", "")).upper().strip()
+        if sym in by_symbol:
+            ordered_analyses.append(by_symbol.pop(sym))
+    ordered_analyses.extend(by_symbol.values())
+    ordered_analyses.extend(extra_analyses)
+
+    in_tok = sum(int(r.get("input_tokens", 0)) for r in batch_results.values())
+    out_tok = sum(int(r.get("output_tokens", 0)) for r in batch_results.values())
+    th_tok = sum(int(r.get("thinking_tokens", 0)) for r in batch_results.values())
+    print(
+        f"[llm] [nvidia] All {total_batches} parallel batches completed in {wall_ms} ms "
+        f"({len(ordered_analyses)} stocks, In={in_tok}, Out={out_tok}, Thinking={th_tok})",
+        flush=True,
+    )
+    return {
+        "ok": True,
+        "http_status": 200,
+        "attempts": total_batches,
+        "provider_used": "nvidia",
+        "model_used": model,
+        "latency_ms": wall_ms,
+        "parsed": {
+            "market_regime_summary": market_regime,
+            "stock_analyses": ordered_analyses,
+            "new_ideas": merged_ideas,
+        },
+        "input_tokens": in_tok,
+        "output_tokens": out_tok,
+        "thinking_tokens": th_tok,
+        "finish_reason": "stop",
+    }
+
+
 def analyze_with_llm(
     evidence_packet: Dict[str, Any],
     *,
@@ -1082,14 +1276,21 @@ def analyze_with_llm(
     gemini_api_key: str = "",
     nvidia_api_key: str = "",
     nvidia_base_url: str = NVIDIA_DEFAULT_BASE_URL,
+    timeout_seconds: float = 1200.0,
+    progress_callback: Optional[Callable[[str], None]] = None,
 ) -> Dict[str, Any]:
-    """Fuehrt die KI-Analyse ueber Gemini oder NVIDIA NIM aus – inkl. optionalem Cross-Provider-Fallback."""
+    """Fuehrt die KI-Analyse ueber Gemini oder NVIDIA NIM aus – inkl. Parallel-Batching & Cross-Provider-Fallback."""
     lang = str(evidence_packet.get("language", "en")).lower()
     system_instruction = _build_system_instruction(lang)
     prompt = build_analysis_prompt(evidence_packet)
+    eff_timeout = max(60.0, float(timeout_seconds))
+    eff_read_timeout = min(max(120.0, eff_timeout / 4.0), 300.0)
 
     def _invoke(provider: str, model: str, *, is_fallback: bool) -> Dict[str, Any]:
         if provider == "gemini":
+            if progress_callback:
+                tag = "Fallback Gemini" if is_fallback else "Gemini"
+                progress_callback(f"{tag}: {model}…")
             return _call_gemini(
                 gemini_api_key,
                 model=model,
@@ -1097,10 +1298,24 @@ def analyze_with_llm(
                 system_instruction=system_instruction,
                 user_text=prompt,
                 response_schema=ANALYSIS_RESPONSE_SCHEMA,
-                timeout=120.0 if is_fallback else 105.0,
+                timeout=eff_timeout,
                 max_503_retries=1,
             )
         if provider == "nvidia":
+            if len(evidence_packet.get("stocks") or []) > 3:
+                return _analyze_nvidia_batched(
+                    evidence_packet,
+                    nvidia_api_key=nvidia_api_key,
+                    model=model,
+                    nvidia_base_url=nvidia_base_url,
+                    thinking_level=thinking_level,
+                    system_instruction=system_instruction,
+                    timeout_seconds=eff_timeout,
+                    progress_callback=progress_callback,
+                )
+            if progress_callback:
+                tag = "Fallback NVIDIA" if is_fallback else "NVIDIA"
+                progress_callback(f"{tag}: {model}…")
             lvl = (thinking_level or "HIGH").upper()
             nv_max_tokens = 32768 if lvl == "HIGH" else (24576 if lvl == "MEDIUM" else 16384)
             return _call_openai_compatible(
@@ -1113,15 +1328,15 @@ def analyze_with_llm(
                 user_text=prompt,
                 schema_hint=OPENAI_ANALYSIS_SCHEMA_HINT,
                 max_tokens=nv_max_tokens,
-                read_timeout=75.0,
-                total_timeout=360.0,
+                read_timeout=eff_read_timeout,
+                total_timeout=eff_timeout,
                 max_retries=1,
             )
         raise ValueError(f"Unbekannter KI-Anbieter: {provider!r}")
 
     p_prov = (primary_provider or "gemini").strip().lower()
     p_mod = (primary_model or "").strip()
-    print(f"[llm] Calling primary {p_prov}:{p_mod} (thinking={thinking_level}, prompt={len(prompt)} chars)...", flush=True)
+    print(f"[llm] Calling primary {p_prov}:{p_mod} (thinking={thinking_level}, timeout={int(eff_timeout)}s, prompt={len(prompt)} chars)...", flush=True)
     result = _invoke(p_prov, p_mod, is_fallback=False)
     result.setdefault("provider_used", p_prov)
 
@@ -1151,6 +1366,8 @@ def analyze_with_llm(
                 f"[llm] Primary {p_prov}:{p_mod} failed ({reason_tag}: {str(result.get('error', ''))[:220]}) -> falling back to {fb_prov}:{fb_mod}...",
                 flush=True,
             )
+            if progress_callback:
+                progress_callback(f"Fallback -> {fb_prov}: {fb_mod} ({reason_tag})…")
             fb_res = _invoke(fb_prov, fb_mod, is_fallback=True)
             fb_res["latency_ms"] = int(result.get("latency_ms", 0)) + int(fb_res.get("latency_ms", 0))
             if fb_res.get("ok"):
