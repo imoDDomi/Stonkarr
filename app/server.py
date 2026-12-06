@@ -15,7 +15,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from . import APP_NAME, __version__
 from .auth import AuthManager
@@ -23,9 +23,14 @@ from .config import APP_ENV, BUILD_SHA, DEMO_MODE, EXTERNAL_BASE_URL, IMPORT_DIR
 from .evidence import assert_no_private_leak, build_demo_evidence_packet, build_live_evidence_packet
 from .http_utils import UnsafeUrlError, validate_public_url
 from .llm import (
+    DEFAULT_GEMINI_MODELS,
+    DEFAULT_NVIDIA_MODELS,
     NVIDIA_DEFAULT_BASE_URL,
     SUPPORTED_LLM_PROVIDERS,
     analyze_with_llm,
+    clear_models_cache,
+    list_gemini_models,
+    list_nvidia_models,
     ping_llm_provider,
     resolve_llm_config,
     simulate_demo_analysis,
@@ -108,7 +113,6 @@ class AppContext:
             fallback_model = llm_cfg["fallback_model"]
             nvidia_base_url = llm_cfg["nvidia_base_url"]
             thinking = llm_cfg["thinking_level"]
-            cap = int(settings.get("gemini_daily_request_cap", 8))
 
             if mode == "live":
                 g_key = self.secrets.get("gemini_api_key")
@@ -123,15 +127,14 @@ class AppContext:
                         "Fuer den Live-Lauf mit Google Gemini wird ein Gemini-API-Key benoetigt (Tab 'Einstellungen & Push') – "
                         "oder waehle NVIDIA NIM als Primaer-Anbieter."
                     )
-                today_usage = self.db.get_today_usage()
-                used_req = int(today_usage.get("gemini", {}).get("requests_count", 0)) + int(
-                    today_usage.get("nvidia", {}).get("requests_count", 0)
+                # Grosszuegiger interner Schutz gegen Endlosschleifen (ohne Test-Pings zu zaehlen)
+                today_live_runs = sum(
+                    1
+                    for r in self.db.list_analysis_runs(limit=60)
+                    if r.get("mode") == "live" and str(r.get("created_at", "")).startswith(time.strftime("%Y-%m-%d", time.gmtime()))
                 )
-                if used_req >= cap:
-                    raise ValueError(
-                        f"Lokales KI-Tageslimit erreicht ({used_req}/{cap} Anfragen). "
-                        "Keine weitere Anfrage gesendet (T14)."
-                    )
+                if today_live_runs >= 50:
+                    raise ValueError("Interner Tages-Schutz erreicht (50 Live-Laeufe heute).")
                 t0 = time.monotonic()
                 print(
                     f"[run] Collecting live market data & news (trigger={trigger_source}, primary={primary_provider}:{primary_model})...",
@@ -413,6 +416,59 @@ def make_handler(ctx: AppContext):
                 )
                 return
 
+            if path == "/api/v1/llm/models":
+                qs = parse_qs(urlparse(self.path).query)
+                only_prov = (qs.get("provider", [""])[0] or "").strip().lower()
+                force_refresh = (qs.get("refresh", ["0"])[0] or "0").strip().lower() in ("1", "true", "yes")
+                req_base_url = (qs.get("base_url", [""])[0] or "").strip().rstrip("/")
+                settings = ctx.db.get_settings()
+                cfg = resolve_llm_config(settings)
+                eff_nvidia_url = req_base_url or cfg["nvidia_base_url"]
+                if req_base_url:
+                    try:
+                        validate_public_url(eff_nvidia_url)
+                    except UnsafeUrlError as exc:
+                        self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                        return
+
+                out_models: Dict[str, Any] = {}
+                if not only_prov or only_prov == "gemini":
+                    if ctx.demo_mode:
+                        out_models["gemini"] = {
+                            "ok": True,
+                            "live": False,
+                            "provider": "gemini",
+                            "count": len(DEFAULT_GEMINI_MODELS),
+                            "models": list(DEFAULT_GEMINI_MODELS),
+                            "error": "",
+                        }
+                    else:
+                        g_res = list_gemini_models(ctx.secrets.get("gemini_api_key"), force_refresh=force_refresh)
+                        if g_res.get("error"):
+                            g_res["error"] = ctx.secrets.redact_text(str(g_res["error"]))
+                        out_models["gemini"] = g_res
+                if not only_prov or only_prov == "nvidia":
+                    if ctx.demo_mode:
+                        out_models["nvidia"] = {
+                            "ok": True,
+                            "live": False,
+                            "provider": "nvidia",
+                            "count": len(DEFAULT_NVIDIA_MODELS),
+                            "models": list(DEFAULT_NVIDIA_MODELS),
+                            "error": "",
+                        }
+                    else:
+                        n_res = list_nvidia_models(
+                            ctx.secrets.get("nvidia_api_key"),
+                            base_url=eff_nvidia_url,
+                            force_refresh=force_refresh,
+                        )
+                        if n_res.get("error"):
+                            n_res["error"] = ctx.secrets.redact_text(str(n_res["error"]))
+                        out_models["nvidia"] = n_res
+                self._send_json(out_models)
+                return
+
             if path == "/api/v1/reports/latest":
                 latest = ctx.db.get_latest_ok_run()
                 if not latest:
@@ -532,6 +588,7 @@ def make_handler(ctx: AppContext):
 
                 if path == "/api/v1/secrets":
                     summary = ctx.secrets.save_updates(body)
+                    clear_models_cache()
                     self._send_json({"secrets": summary})
                     return
 

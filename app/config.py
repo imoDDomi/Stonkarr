@@ -89,7 +89,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "nvidia_model": "nvidia/nemotron-3-ultra-550b-a55b",
     "nvidia_base_url": "https://integrate.api.nvidia.com/v1",
     "gemini_thinking_level": "HIGH",
-    "gemini_daily_request_cap": 8,
+    "gemini_daily_request_cap": 0,  # 0 = kein kuenstliches Tageslimit (interner Schutz: max. 50 Live-Laeufe/Tag)
     "eodhd_daily_units_cap": 20,
     "max_evidence_per_stock": 5,
     "sec_user_agent": USER_AGENT,

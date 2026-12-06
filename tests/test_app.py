@@ -23,7 +23,15 @@ from app.evidence import (
     select_balanced_stock_evidence,
 )
 from app.http_utils import HttpResponse, SseResponse, UnsafeUrlError, validate_public_url
-from app.llm import analyze_with_gemini, analyze_with_llm, resolve_llm_config, simulate_demo_analysis
+from app.llm import (
+    analyze_with_gemini,
+    analyze_with_llm,
+    clear_models_cache,
+    list_gemini_models,
+    list_nvidia_models,
+    resolve_llm_config,
+    simulate_demo_analysis,
+)
 from app.notifications import dispatch_report_notifications, format_daily_digest, send_pushover
 from app.providers import (
     calculate_eodhd_budget_projection,
@@ -487,6 +495,74 @@ class TestLLMRetryAndScoring(unittest.TestCase):
         self.assertEqual(res_fb["provider_used"], "gemini")
         self.assertIn("Fallback via gemini", res_fb["model_used"])
         self.assertEqual(res_fb["parsed"]["market_regime_summary"], "Gemini Fallback OK")
+
+    def test_dynamic_llm_model_discovery_gemini_and_nvidia(self) -> None:
+        clear_models_cache()
+        calls: list[str] = []
+
+        def fake_fetch(url: str, **kwargs):
+            calls.append(url)
+            if "generativelanguage.googleapis.com" in url:
+                payload = {
+                    "models": [
+                        {
+                            "name": "models/text-embedding-004",
+                            "displayName": "Text Embedding",
+                            "supportedGenerationMethods": ["embedContent"],
+                        },
+                        {
+                            "name": "models/gemini-3.5-flash-lite",
+                            "displayName": "Gemini 3.5 Flash-Lite",
+                            "supportedGenerationMethods": ["generateContent"],
+                        },
+                        {
+                            "name": "models/gemini-4.5-future-pro",
+                            "displayName": "Gemini 4.5 Future Pro",
+                            "supportedGenerationMethods": ["generateContent"],
+                        },
+                        {
+                            "name": "models/gemini-3.8-flash",
+                            "displayName": "Gemini 3.8 Flash",
+                            "supportedGenerationMethods": ["generateContent"],
+                        },
+                        {
+                            "name": "models/imagen-4.0",
+                            "displayName": "Imagen 4",
+                            "supportedGenerationMethods": ["generateContent"],
+                        },
+                    ]
+                }
+                return HttpResponse(url=url, status=200, body=json.dumps(payload).encode("utf-8"), content_type="application/json", elapsed_ms=30)
+            payload = {
+                "object": "list",
+                "data": [
+                    {"id": "nvidia/nv-embedqa-e5-v5"},
+                    {"id": "black-forest-labs/flux.1-dev"},
+                    {"id": "meta/llama-4-maverick"},
+                    {"id": "deepseek-ai/deepseek-v5-future"},
+                    {"id": "nvidia/nemotron-3-ultra-550b-a55b"},
+                ],
+            }
+            return HttpResponse(url=url, status=200, body=json.dumps(payload).encode("utf-8"), content_type="application/json", elapsed_ms=35)
+
+        with mock.patch("app.llm.fetch_url", side_effect=fake_fetch):
+            g = list_gemini_models("AIzaTESTKEY123456")
+            self.assertTrue(g["ok"])
+            self.assertTrue(g["live"])
+            g_ids = [m["id"] for m in g["models"]]
+            self.assertEqual(g_ids, ["gemini-4.5-future-pro", "gemini-3.8-flash", "gemini-3.5-flash-lite"])
+
+            # Zweiter Aufruf kommt aus dem Cache
+            g2 = list_gemini_models("AIzaTESTKEY123456")
+            self.assertEqual([m["id"] for m in g2["models"]], g_ids)
+            self.assertEqual(len(calls), 1)
+
+            n = list_nvidia_models("nvapi-TESTKEY123456")
+            self.assertTrue(n["ok"])
+            self.assertTrue(n["live"])
+            n_ids = [m["id"] for m in n["models"]]
+            self.assertEqual(n_ids, ["nvidia/nemotron-3-ultra-550b-a55b", "deepseek-ai/deepseek-v5-future", "meta/llama-4-maverick"])
+        clear_models_cache()
 
     def test_scoring_rules_t04_t07_t10_t26_t27(self) -> None:
         packet = {
@@ -1137,6 +1213,30 @@ class TestHTTPServerEndToEnd(unittest.TestCase):
                 with self.assertRaises(urllib.error.HTTPError) as ssrf_ctx:
                     urllib.request.urlopen(req_bad_url, timeout=5)
                 self.assertEqual(ssrf_ctx.exception.code, 400)
+
+                # Dynamische Modell-Liste ueber API (inkl. SSRF-Schutz auf base_url)
+                with mock.patch(
+                    "app.server.list_gemini_models",
+                    return_value={"ok": True, "live": True, "provider": "gemini", "count": 1, "models": [{"id": "gemini-4-hydrogen", "label": "Gemini 4 Hydrogen"}], "error": ""},
+                ), mock.patch(
+                    "app.server.list_nvidia_models",
+                    return_value={"ok": True, "live": True, "provider": "nvidia", "count": 1, "models": [{"id": "nvidia/nemotron-3-ultra-550b-a55b", "label": "nvidia/nemotron-3-ultra-550b-a55b"}], "error": ""},
+                ):
+                    req_mods = urllib.request.Request(f"{base}/api/v1/llm/models?refresh=1", headers=auth_headers, method="GET")
+                    with urllib.request.urlopen(req_mods, timeout=5) as r:
+                        self.assertEqual(r.status, 200)
+                        m_res = json.loads(r.read().decode("utf-8"))
+                        self.assertEqual(m_res["gemini"]["models"][0]["id"], "gemini-4-hydrogen")
+                        self.assertEqual(m_res["nvidia"]["models"][0]["id"], "nvidia/nemotron-3-ultra-550b-a55b")
+
+                req_bad_mods = urllib.request.Request(
+                    f"{base}/api/v1/llm/models?base_url=http://127.0.0.1:8080/v1",
+                    headers=auth_headers,
+                    method="GET",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ssrf_m_ctx:
+                    urllib.request.urlopen(req_bad_mods, timeout=5)
+                self.assertEqual(ssrf_m_ctx.exception.code, 400)
 
                 def fake_live_llm(pkt, **kwargs):
                     res = simulate_demo_analysis(pkt)

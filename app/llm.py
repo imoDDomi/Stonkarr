@@ -2,17 +2,87 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+import threading
 import time
 import urllib.parse
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 from .http_utils import fetch_sse_stream, fetch_url
 
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 NVIDIA_DEFAULT_BASE_URL = "https://integrate.api.nvidia.com/v1"
 SUPPORTED_LLM_PROVIDERS = ("gemini", "nvidia")
+
+DEFAULT_GEMINI_MODELS: List[Dict[str, Any]] = [
+    {"id": "gemini-4-hydrogen", "label": "Gemini 4 Hydrogen (gemini-4-hydrogen)"},
+    {"id": "gemini-4-argon", "label": "Gemini 4 Argon (gemini-4-argon)"},
+    {"id": "gemini-3.8-flash", "label": "Gemini 3.8 Flash (gemini-3.8-flash)"},
+    {"id": "gemini-3.5-flash-lite", "label": "Gemini 3.5 Flash-Lite (gemini-3.5-flash-lite)"},
+]
+
+DEFAULT_NVIDIA_MODELS: List[Dict[str, Any]] = [
+    {"id": "nvidia/nemotron-3-ultra-550b-a55b", "label": "nvidia/nemotron-3-ultra-550b-a55b"},
+    {"id": "deepseek-ai/deepseek-v4.1-flash", "label": "deepseek-ai/deepseek-v4.1-flash"},
+    {"id": "moonshotai/kimi-k3", "label": "moonshotai/kimi-k3"},
+    {"id": "z-ai/glm-5.3", "label": "z-ai/glm-5.3"},
+]
+
+_MODELS_CACHE_LOCK = threading.Lock()
+_MODELS_CACHE: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
+_MODELS_CACHE_TTL_SECONDS = 300.0
+
+_GEMINI_SKIP_SUBSTRINGS = (
+    "embedding",
+    "aqa",
+    "imagen",
+    "veo",
+    "lyria",
+    "tts",
+    "native-audio",
+    "robotics",
+)
+
+_NVIDIA_SKIP_SUBSTRINGS = (
+    "embed",
+    "rerank",
+    "bge-",
+    "e5-",
+    "nvclip",
+    "whisper",
+    "parakeet",
+    "canary",
+    "riva",
+    "flux",
+    "stable-diffusion",
+    "sdxl",
+    "corrdiff",
+    "evo2",
+    "alphafold",
+    "molmim",
+    "diffdock",
+    "bionemo",
+    "cosmos-",
+    "guard",
+    "reward",
+    "nemotron-parse",
+    "ocr",
+    "deplot",
+    "paligemma",
+    "kosmos",
+    "shieldgemma",
+    "streampetr",
+    "fastpitch",
+    "magpie",
+    "nemoretriever",
+    "vila",
+    "grounding-dino",
+    "vista-3d",
+    "maisi",
+    "usdcode",
+)
 
 OPENAI_ANALYSIS_SCHEMA_HINT = """
 OUTPUT FORMAT (STRICT JSON ONLY — NO markdown code fences, NO prose outside JSON):
@@ -610,6 +680,210 @@ def _call_openai_compatible(
         "thinking_tokens": extracted["thinking_tokens"],
         "finish_reason": extracted["finish_reason"],
     }
+
+
+def clear_models_cache() -> None:
+    """Leert den kurzlebigen Cache fuer dynamisch geladene Modelllisten."""
+    with _MODELS_CACHE_LOCK:
+        _MODELS_CACHE.clear()
+
+
+def _key_fingerprint(api_key: str) -> str:
+    return hashlib.sha256((api_key or "").encode("utf-8")).hexdigest()[:12]
+
+
+def _gemini_model_sort_key(item: Dict[str, Any]) -> Tuple[int, int, int, int, str]:
+    mid = str(item.get("id", "")).lower()
+    m = re.search(r"gemini-(\d+)(?:\.(\d+))?", mid)
+    major = int(m.group(1)) if m else 0
+    minor = int(m.group(2)) if (m and m.group(2)) else 0
+    is_dated_or_exp = 1 if re.search(r"(-\d{3}$|-\d{2}-\d{2}|-exp)", mid) else 0
+    is_lite = 1 if "lite" in mid else 0
+    return (-major, -minor, is_dated_or_exp, is_lite, mid)
+
+
+def _nvidia_model_sort_key(item: Dict[str, Any]) -> Tuple[int, str]:
+    mid = str(item.get("id", "")).lower()
+    priorities = (
+        "nvidia/nemotron",
+        "deepseek-ai/",
+        "moonshotai/",
+        "z-ai/",
+        "qwen/",
+        "openai/",
+        "meta/",
+        "mistralai/",
+        "google/",
+    )
+    for idx, prefix in enumerate(priorities):
+        if mid.startswith(prefix):
+            return (idx, mid)
+    return (len(priorities), mid)
+
+
+def list_gemini_models(api_key: str, *, force_refresh: bool = False) -> Dict[str, Any]:
+    """Laedt alle ueber den Gemini-API-Key erreichbaren generateContent-Modelle dynamisch."""
+    key = (api_key or "").strip()
+    if not key:
+        return {
+            "ok": False,
+            "live": False,
+            "provider": "gemini",
+            "models": list(DEFAULT_GEMINI_MODELS),
+            "error": "Kein Gemini-API-Key hinterlegt.",
+        }
+
+    cache_key = ("gemini", GEMINI_BASE_URL, _key_fingerprint(key))
+    now_mono = time.monotonic()
+    if not force_refresh:
+        with _MODELS_CACHE_LOCK:
+            cached = _MODELS_CACHE.get(cache_key)
+            if cached and (now_mono - float(cached["ts"])) < _MODELS_CACHE_TTL_SECONDS:
+                return dict(cached["data"])
+
+    headers = {"x-goog-api-key": key}
+    models: List[Dict[str, Any]] = []
+    seen: set[str] = set()
+    page_token = ""
+    try:
+        for _ in range(3):
+            params: Dict[str, str] = {"pageSize": "200"}
+            if page_token:
+                params["pageToken"] = page_token
+            url = f"{GEMINI_BASE_URL}?{urllib.parse.urlencode(params)}"
+            resp = fetch_url(url, headers=headers, timeout=15.0)
+            if resp.status != 200:
+                return {
+                    "ok": False,
+                    "live": False,
+                    "provider": "gemini",
+                    "models": list(DEFAULT_GEMINI_MODELS),
+                    "error": f"HTTP {resp.status}: {resp.text()[:200]}",
+                }
+            data = resp.json()
+            for row in data.get("models") or []:
+                if not isinstance(row, dict):
+                    continue
+                methods = row.get("supportedGenerationMethods") or []
+                if "generateContent" not in methods:
+                    continue
+                raw_name = str(row.get("name", "")).strip()
+                mid = raw_name[7:] if raw_name.startswith("models/") else raw_name
+                low = mid.lower()
+                if not mid or mid in seen or any(skip in low for skip in _GEMINI_SKIP_SUBSTRINGS):
+                    continue
+                seen.add(mid)
+                disp = str(row.get("displayName", "")).strip()
+                label = f"{disp} ({mid})" if disp and disp.lower() != low else mid
+                models.append(
+                    {
+                        "id": mid,
+                        "label": label,
+                        "input_token_limit": int(row.get("inputTokenLimit") or 0),
+                    }
+                )
+            page_token = str(data.get("nextPageToken", "")).strip()
+            if not page_token:
+                break
+    except Exception as exc:
+        return {
+            "ok": False,
+            "live": False,
+            "provider": "gemini",
+            "models": list(DEFAULT_GEMINI_MODELS),
+            "error": str(exc),
+        }
+
+    models.sort(key=_gemini_model_sort_key)
+    result = {
+        "ok": True,
+        "live": True,
+        "provider": "gemini",
+        "count": len(models),
+        "models": models if models else list(DEFAULT_GEMINI_MODELS),
+        "error": "",
+    }
+    if models:
+        with _MODELS_CACHE_LOCK:
+            _MODELS_CACHE[cache_key] = {"ts": now_mono, "data": result}
+    return result
+
+
+def list_nvidia_models(
+    api_key: str,
+    *,
+    base_url: str = NVIDIA_DEFAULT_BASE_URL,
+    force_refresh: bool = False,
+) -> Dict[str, Any]:
+    """Laedt alle ueber den NVIDIA NIM / OpenAI-kompatiblen API-Key erreichbaren Modelle dynamisch."""
+    key = (api_key or "").strip()
+    clean_base = (base_url or NVIDIA_DEFAULT_BASE_URL).strip().rstrip("/") or NVIDIA_DEFAULT_BASE_URL
+    if not key:
+        return {
+            "ok": False,
+            "live": False,
+            "provider": "nvidia",
+            "models": list(DEFAULT_NVIDIA_MODELS),
+            "error": "Kein NVIDIA-NIM-API-Key hinterlegt.",
+        }
+
+    cache_key = ("nvidia", clean_base, _key_fingerprint(key))
+    now_mono = time.monotonic()
+    if not force_refresh:
+        with _MODELS_CACHE_LOCK:
+            cached = _MODELS_CACHE.get(cache_key)
+            if cached and (now_mono - float(cached["ts"])) < _MODELS_CACHE_TTL_SECONDS:
+                return dict(cached["data"])
+
+    url = f"{clean_base}/models"
+    headers = {"Authorization": f"Bearer {key}", "Accept": "application/json"}
+    try:
+        resp = fetch_url(url, headers=headers, timeout=15.0)
+        if resp.status != 200:
+            return {
+                "ok": False,
+                "live": False,
+                "provider": "nvidia",
+                "models": list(DEFAULT_NVIDIA_MODELS),
+                "error": f"HTTP {resp.status}: {resp.text()[:200]}",
+            }
+        data = resp.json()
+        raw_rows = data.get("data") if isinstance(data, dict) else (data if isinstance(data, list) else [])
+        models: List[Dict[str, Any]] = []
+        seen: set[str] = set()
+        for row in raw_rows or []:
+            if not isinstance(row, dict):
+                continue
+            mid = str(row.get("id", "")).strip()
+            low = mid.lower()
+            if not mid or mid in seen or any(skip in low for skip in _NVIDIA_SKIP_SUBSTRINGS):
+                continue
+            seen.add(mid)
+            name = str(row.get("name", "")).strip()
+            label = f"{name} ({mid})" if name and name.lower() != low else mid
+            models.append({"id": mid, "label": label})
+    except Exception as exc:
+        return {
+            "ok": False,
+            "live": False,
+            "provider": "nvidia",
+            "models": list(DEFAULT_NVIDIA_MODELS),
+            "error": str(exc),
+        }
+
+    models.sort(key=_nvidia_model_sort_key)
+    result = {
+        "ok": True,
+        "live": True,
+        "provider": "nvidia",
+        "count": len(models),
+        "models": models if models else list(DEFAULT_NVIDIA_MODELS),
+        "error": "",
+    }
+    if models:
+        with _MODELS_CACHE_LOCK:
+            _MODELS_CACHE[cache_key] = {"ts": now_mono, "data": result}
+    return result
 
 
 def resolve_llm_config(settings: Dict[str, Any]) -> Dict[str, str]:
