@@ -14,7 +14,7 @@ import urllib.request
 from pathlib import Path
 from unittest import mock
 
-from app.auth import AuthManager
+from app.auth import AuthManager, RateLimitError
 from app.evidence import (
     assert_no_private_leak,
     build_demo_evidence_packet,
@@ -758,9 +758,9 @@ class TestPersistenceAuthSchedulerNotifications(unittest.TestCase):
             setup_key = (root / "setup_key.txt").read_text(encoding="utf-8").strip()
 
             with self.assertRaises(ValueError):
-                auth.setup_admin("domi", "StarkesPasswort123!", "FALSCHER_KEY")
+                auth.setup_admin("admin", "StarkesPasswort123!", "FALSCHER_KEY")
 
-            sid, csrf = auth.setup_admin("domi", "StarkesPasswort123!", setup_key, remember_me=True)
+            sid, csrf = auth.setup_admin("admin", "StarkesPasswort123!", setup_key, remember_me=True)
             self.assertTrue(auth.is_initialized())
             self.assertFalse((root / "setup_key.txt").exists())
 
@@ -789,12 +789,120 @@ class TestPersistenceAuthSchedulerNotifications(unittest.TestCase):
             self.assertFalse(auth_after_logout.is_request_authorized(cookie, require_csrf=False))
 
             # Login OHNE Remember-Me: kein Max-Age und ueberlebt keinen Neustart
-            sid_short, _ = auth_after_logout.login("domi", "StarkesPasswort123!", remember_me=False)
+            sid_short, _ = auth_after_logout.login("admin", "StarkesPasswort123!", remember_me=False)
             hdr_short = auth_after_logout.build_set_cookie_header(sid_short, remember_me=False)
             self.assertNotIn("Max-Age=", hdr_short)
             self.assertTrue(auth_after_logout.is_request_authorized(f"stonkarr_session={sid_short}", require_csrf=False))
             auth_restarted_2 = AuthManager(auth_path=root / "auth.json", setup_key_path=root / "setup_key.txt", require_auth=True)
             self.assertFalse(auth_restarted_2.is_request_authorized(f"stonkarr_session={sid_short}", require_csrf=False))
+
+    def test_mandatory_auth_rate_limiting_and_password_bounds(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # REQUIRE_AUTH=0 in Env darf Auth im Live-Modus niemals deaktivieren
+            with mock.patch.dict(os.environ, {"REQUIRE_AUTH": "0"}, clear=False):
+                db = AppDatabase(db_path=root / "app.sqlite", backups_dir=root / "backups", legacy_spike_db=root / "none.sqlite")
+                sec = SecretsStore(path=root / "secrets.json")
+                ctx_live = AppContext(
+                    db=db,
+                    secrets=sec,
+                    auth=AuthManager(auth_path=root / "a1.json", setup_key_path=root / "k1.txt"),
+                    import_dir=root / "imp",
+                    demo_mode=False,
+                    start_scheduler=False,
+                )
+                self.assertTrue(ctx_live.auth.require_auth)
+                ctx_default = AppContext(db=db, secrets=sec, import_dir=root / "imp", demo_mode=False, start_scheduler=False)
+                self.assertTrue(ctx_default.auth.require_auth)
+                ctx_demo = AppContext(db=db, secrets=sec, import_dir=root / "imp", demo_mode=True, start_scheduler=False)
+                self.assertFalse(ctx_demo.auth.require_auth)
+
+            auth = AuthManager(
+                auth_path=root / "auth.json",
+                setup_key_path=root / "setup_key.txt",
+                require_auth=True,
+                rate_limit_max_attempts=3,
+                rate_limit_window_seconds=120,
+            )
+            setup_key = (root / "setup_key.txt").read_text(encoding="utf-8").strip()
+            # Passwort-Obergrenze verhindert PBKDF2-DoS
+            with self.assertRaises(ValueError):
+                auth.setup_admin("admin", "A" * 300, setup_key, client_id="10.0.0.1")
+
+            auth.setup_admin("admin", "ValidPassword2026!", setup_key, remember_me=True, client_id="10.0.0.1")
+            self.assertIn("Secure", auth.build_clear_cookie_header(secure=True))
+            self.assertNotIn("Secure", auth.build_clear_cookie_header(secure=False))
+
+            # 3 Fehlversuche von 10.0.0.2 -> 4. Versuch wird mit RateLimitError blockiert
+            for _ in range(3):
+                with self.assertRaises(ValueError):
+                    auth.login("admin", "WrongPass!", client_id="10.0.0.2")
+            with self.assertRaises(RateLimitError) as rl_ctx:
+                auth.login("admin", "ValidPassword2026!", client_id="10.0.0.2")
+            self.assertGreaterEqual(rl_ctx.exception.retry_after, 1)
+
+            # Andere Client-IP bleibt unbeeintraechtigt und kann sich anmelden
+            sid_ok, _ = auth.login("admin", "ValidPassword2026!", client_id="10.0.0.3")
+            self.assertTrue(bool(sid_ok))
+
+    def test_setup_secret_env_var_validation_setup_and_redaction(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            # 1. Zu kurzes / Platzhalter- / schwaches SETUP_SECRET wird abgewiesen
+            for bad_secret in ("short123", "replace-with-my-random-secret", "aaaaaaaaaaaaaaaaaaaa"):
+                auth_bad = AuthManager(
+                    auth_path=root / "auth_bad.json",
+                    setup_key_path=root / "setup_bad.txt",
+                    require_auth=True,
+                    setup_secret=bad_secret,
+                )
+                self.assertFalse((root / "setup_bad.txt").exists())
+                st_bad = auth_bad.status()
+                self.assertEqual(st_bad["setup_key_source"], "env_invalid")
+                self.assertTrue(bool(st_bad["setup_secret_error"]))
+                with self.assertRaises(ValueError):
+                    auth_bad.setup_admin("admin", "StrongPass2026!", bad_secret)
+
+            # 2. Gultiges generiertes SETUP_SECRET (z. B. 48-stelliges Hex-Secret)
+            gen_secret = "9f84c2e17b03a5d6c8f1204b7e3a91d4f6c2e8a0b5179d3c"
+            with mock.patch.dict(os.environ, {"SETUP_SECRET": gen_secret}, clear=False):
+                auth_env = AuthManager(
+                    auth_path=root / "auth_env.json",
+                    setup_key_path=root / "setup_env.txt",
+                    require_auth=True,
+                )
+                self.assertFalse((root / "setup_env.txt").exists())
+                st_env = auth_env.status()
+                self.assertEqual(st_env["setup_key_source"], "env")
+                self.assertEqual(st_env["setup_key_file"], "")
+
+                # Falsches Secret wird abgewiesen
+                with self.assertRaises(ValueError):
+                    auth_env.setup_admin("admin", "StrongPass2026!", "wrong-secret-value-123456")
+
+                # Richtiges SETUP_SECRET schaltet Setup frei & erzeugt persistente 90-Tage-Session
+                sid, csrf = auth_env.setup_admin("admin", "StrongPass2026!", gen_secret, remember_me=True)
+                self.assertTrue(auth_env.is_initialized())
+                self.assertEqual(auth_env.status()["setup_key_source"], "")
+
+                # Erneutes Setup trotz vorhandenem SETUP_SECRET bleibt dauerhaft gesperrt
+                with self.assertRaises(ValueError):
+                    auth_env.setup_admin("hacker", "OtherPass2026!", gen_secret)
+
+                # SecretsStore maskiert auch SETUP_SECRET in Logs/Fehlermeldungen
+                sec_store = SecretsStore(path=root / "secrets.json")
+                self.assertNotIn(gen_secret, sec_store.redact_text(f"Fehler mit {gen_secret}"))
+
+            # 3. Neustart OHNE SETUP_SECRET: Admin-Konto & 90-Tage-Session funktionieren weiter!
+            auth_after = AuthManager(
+                auth_path=root / "auth_env.json",
+                setup_key_path=root / "setup_env.txt",
+                require_auth=True,
+                setup_secret="",
+            )
+            self.assertTrue(auth_after.is_initialized())
+            self.assertTrue(auth_after.is_request_authorized(f"stonkarr_session={sid}", require_csrf=True, csrf_header=csrf))
 
     def test_scheduler_holidays_and_trading_days(self) -> None:
         holidays = xetra_holidays(2026)
@@ -1088,11 +1196,24 @@ class TestHTTPServerEndToEnd(unittest.TestCase):
             base = f"http://127.0.0.1:{port}"
 
             try:
-                # 1. Health- & Icon-Endpunkte ohne Login
-                for pub_path in ("/health/live", "/health/ready", "/icon.svg", "/icon.png", "/apple-touch-icon.png", "/favicon.ico", "/manifest.webmanifest"):
+                # 1. Health-, Asset- & Icon-Endpunkte ohne Login + Security-Header pruefen
+                for pub_path in ("/", "/theme-init.js", "/health/live", "/health/ready", "/icon.svg", "/icon.png", "/apple-touch-icon.png", "/favicon.ico", "/manifest.webmanifest"):
                     with urllib.request.urlopen(f"{base}{pub_path}", timeout=3) as r:
                         self.assertEqual(r.status, 200, msg=f"Failed {pub_path}")
                         self.assertGreater(len(r.read()), 10)
+                        self.assertIn("script-src 'self'", r.headers.get("Content-Security-Policy", ""))
+                        self.assertEqual(r.headers.get("X-Frame-Options"), "DENY")
+                        self.assertEqual(r.headers.get("X-Content-Type-Options"), "nosniff")
+                        self.assertEqual(r.headers.get("Referrer-Policy"), "no-referrer")
+                        self.assertIn("camera=()", r.headers.get("Permissions-Policy", ""))
+                        self.assertEqual(r.headers.get("Server"), "Stonkarr")
+                        if pub_path in ("/icon.svg", "/icon.png", "/apple-touch-icon.png", "/favicon.ico"):
+                            self.assertEqual(r.headers.get("Cross-Origin-Resource-Policy"), "cross-origin")
+                        else:
+                            self.assertEqual(r.headers.get("Cross-Origin-Resource-Policy"), "same-origin")
+                req_https = urllib.request.Request(f"{base}/health/live", headers={"X-Forwarded-Proto": "https"})
+                with urllib.request.urlopen(req_https, timeout=3) as r:
+                    self.assertIn("max-age=", r.headers.get("Strict-Transport-Security", ""))
                 req_head = urllib.request.Request(f"{base}/icon.png", method="HEAD")
                 with urllib.request.urlopen(req_head, timeout=3) as r:
                     self.assertEqual(r.status, 200)
@@ -1110,7 +1231,7 @@ class TestHTTPServerEndToEnd(unittest.TestCase):
                     f"{base}/api/v1/auth/setup",
                     data=json.dumps(
                         {
-                            "username": "domi",
+                            "username": "admin",
                             "password": "SicheresTestPasswort2026",
                             "setup_key": setup_key,
                             "remember_me": True,
@@ -1412,6 +1533,62 @@ class TestHTTPServerEndToEnd(unittest.TestCase):
                     bk = json.loads(r.read().decode("utf-8"))
                     self.assertTrue(bk["backup"]["filename"].startswith("app-manual-"))
                     self.assertGreaterEqual(len(bk["backups"]), 1)
+
+                # 10. Logout erfordert CSRF-Token bei aktiver Session und meldet sauber ab
+                req_lo_no_csrf = urllib.request.Request(
+                    f"{base}/api/v1/auth/logout",
+                    data=b"{}",
+                    headers={"Content-Type": "application/json", "Cookie": cookie_pair},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as lo_err:
+                    urllib.request.urlopen(req_lo_no_csrf, timeout=3)
+                self.assertEqual(lo_err.exception.code, 401)
+
+                req_lo_ok = urllib.request.Request(
+                    f"{base}/api/v1/auth/logout",
+                    data=b"{}",
+                    headers={**auth_headers, "X-Forwarded-Proto": "https"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_lo_ok, timeout=3) as r:
+                    self.assertEqual(r.status, 200)
+                    clear_hdr = r.headers.get("Set-Cookie", "")
+                    self.assertIn("Max-Age=0", clear_hdr)
+                    self.assertIn("Secure", clear_hdr)
+
+                # 11. HTTPS-Login setzt Secure-Cookie + Brute-Force-Rate-Limit liefert 429 + Retry-After
+                req_https_login = urllib.request.Request(
+                    f"{base}/api/v1/auth/login",
+                    data=json.dumps({"username": "admin", "password": "SicheresTestPasswort2026", "remember_me": True}).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "X-Forwarded-Proto": "https"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_https_login, timeout=5) as r:
+                    self.assertEqual(r.status, 200)
+                    self.assertIn("Secure", r.headers.get("Set-Cookie", ""))
+
+                for _ in range(5):
+                    req_bad_pw = urllib.request.Request(
+                        f"{base}/api/v1/auth/login",
+                        data=json.dumps({"username": "admin", "password": "FalschesPasswort"}).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with self.assertRaises(urllib.error.HTTPError) as bad_ctx:
+                        urllib.request.urlopen(req_bad_pw, timeout=5)
+                    self.assertEqual(bad_ctx.exception.code, 400)
+
+                req_rate_limited = urllib.request.Request(
+                    f"{base}/api/v1/auth/login",
+                    data=json.dumps({"username": "admin", "password": "SicheresTestPasswort2026"}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as rl_http_ctx:
+                    urllib.request.urlopen(req_rate_limited, timeout=5)
+                self.assertEqual(rl_http_ctx.exception.code, 429)
+                self.assertTrue(int(rl_http_ctx.exception.headers.get("Retry-After", "0")) >= 1)
             finally:
                 server.shutdown()
                 ctx.shutdown()

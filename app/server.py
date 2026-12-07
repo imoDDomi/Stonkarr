@@ -18,8 +18,8 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 
 from . import APP_NAME, __version__
-from .auth import AuthManager
-from .config import APP_ENV, BUILD_SHA, DEMO_MODE, EXTERNAL_BASE_URL, IMPORT_DIR, REQUIRE_AUTH, STATIC_DIR
+from .auth import AuthManager, RateLimitError
+from .config import APP_ENV, BUILD_SHA, DEMO_MODE, EXTERNAL_BASE_URL, IMPORT_DIR, STATIC_DIR
 from .evidence import assert_no_private_leak, build_demo_evidence_packet, build_live_evidence_packet
 from .http_utils import UnsafeUrlError, validate_public_url
 from .llm import (
@@ -60,7 +60,7 @@ class AppContext:
     ) -> None:
         self.db = db or AppDatabase()
         self.secrets = secrets or SecretsStore()
-        self.auth = auth or AuthManager(require_auth=REQUIRE_AUTH and not demo_mode)
+        self.auth = auth or AuthManager(require_auth=not demo_mode)
         self.import_dir = import_dir
         self.demo_mode = demo_mode
         self.run_lock = threading.Lock()
@@ -391,10 +391,55 @@ class AppContext:
             self.run_lock.release()
 
 
+CSP_POLICY = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; "
+    "connect-src 'self'; "
+    "font-src 'self'; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "frame-ancestors 'none'; "
+    "form-action 'self'"
+)
+PUBLIC_ICON_PATHS = ("/icon.svg", "/icon.png", "/apple-touch-icon.png", "/favicon.ico")
+STATIC_ASSET_PATHS = (
+    "/styles.css",
+    "/app.js",
+    "/theme-init.js",
+    "/icon.svg",
+    "/icon.png",
+    "/apple-touch-icon.png",
+    "/manifest.webmanifest",
+)
+
+
 def make_handler(ctx: AppContext):
     class AppRequestHandler(BaseHTTPRequestHandler):
+        server_version = "Stonkarr"
+        sys_version = ""
+
+        def version_string(self) -> str:
+            return "Stonkarr"
+
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             print(f"[app] {self.address_string()} - {format % args}", flush=True)
+
+        def _is_https_request(self) -> bool:
+            xfp = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+            return xfp == "https"
+
+        def _send_security_headers(self, *, is_public_icon: bool = False) -> None:
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
+            self.send_header("Cross-Origin-Opener-Policy", "same-origin")
+            self.send_header("Cross-Origin-Resource-Policy", "cross-origin" if is_public_icon else "same-origin")
+            self.send_header("Content-Security-Policy", CSP_POLICY)
+            if self._is_https_request():
+                self.send_header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 
         def _send_json(self, data: Any, status: int = HTTPStatus.OK, *, extra_headers: Optional[Dict[str, str]] = None) -> None:
             raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
@@ -403,7 +448,7 @@ def make_handler(ctx: AppContext):
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Content-Length", str(len(raw)))
                 self.send_header("Cache-Control", "no-store")
-                self.send_header("X-Content-Type-Options", "nosniff")
+                self._send_security_headers()
                 if extra_headers:
                     for k, v in extra_headers.items():
                         self.send_header(k, v)
@@ -412,7 +457,7 @@ def make_handler(ctx: AppContext):
             except (BrokenPipeError, ConnectionResetError):
                 pass
 
-        def _send_file(self, path: Path, *, head_only: bool = False) -> None:
+        def _send_file(self, path: Path, *, head_only: bool = False, is_public_icon: bool = False) -> None:
             if not path.exists() or not path.is_file():
                 self._send_json({"error": "Nicht gefunden"}, HTTPStatus.NOT_FOUND)
                 return
@@ -426,7 +471,7 @@ def make_handler(ctx: AppContext):
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(raw)))
                 self.send_header("Cache-Control", "no-cache")
-                self.send_header("X-Content-Type-Options", "nosniff")
+                self._send_security_headers(is_public_icon=is_public_icon)
                 self.end_headers()
                 if not head_only:
                     self.wfile.write(raw)
@@ -468,18 +513,20 @@ def make_handler(ctx: AppContext):
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Cache-Control", "no-store")
+                self._send_security_headers()
                 self.end_headers()
                 return
             if path in ("/", "/index.html"):
                 self._send_file(STATIC_DIR / "index.html", head_only=True)
                 return
-            if path in ("/styles.css", "/app.js", "/icon.svg", "/icon.png", "/apple-touch-icon.png", "/manifest.webmanifest"):
-                self._send_file(STATIC_DIR / path.lstrip("/"), head_only=True)
+            if path in STATIC_ASSET_PATHS:
+                self._send_file(STATIC_DIR / path.lstrip("/"), head_only=True, is_public_icon=path in PUBLIC_ICON_PATHS)
                 return
             if path == "/favicon.ico":
-                self._send_file(STATIC_DIR / "icon.png", head_only=True)
+                self._send_file(STATIC_DIR / "icon.png", head_only=True, is_public_icon=True)
                 return
             self.send_response(HTTPStatus.NOT_FOUND)
+            self._send_security_headers()
             self.end_headers()
 
         def do_GET(self) -> None:  # noqa: N802
@@ -511,11 +558,11 @@ def make_handler(ctx: AppContext):
             if path in ("/", "/index.html"):
                 self._send_file(STATIC_DIR / "index.html")
                 return
-            if path in ("/styles.css", "/app.js", "/icon.svg", "/icon.png", "/apple-touch-icon.png", "/manifest.webmanifest"):
-                self._send_file(STATIC_DIR / path.lstrip("/"))
+            if path in STATIC_ASSET_PATHS:
+                self._send_file(STATIC_DIR / path.lstrip("/"), is_public_icon=path in PUBLIC_ICON_PATHS)
                 return
             if path == "/favicon.ico":
-                self._send_file(STATIC_DIR / "icon.png")
+                self._send_file(STATIC_DIR / "icon.png", is_public_icon=True)
                 return
 
             if not self._check_auth(write=False):
@@ -649,7 +696,8 @@ def make_handler(ctx: AppContext):
                 self._send_json({"error": f"Ungueltiges JSON: {exc}"}, HTTPStatus.BAD_REQUEST)
                 return
 
-            is_https = (self.headers.get("X-Forwarded-Proto", "").lower() == "https") or EXTERNAL_BASE_URL.startswith("https://")
+            is_https = self._is_https_request()
+            client_id = str(self.client_address[0]) if self.client_address else "unknown"
 
             try:
                 # Auth-Routen (ohne vorherige Session)
@@ -660,6 +708,7 @@ def make_handler(ctx: AppContext):
                         str(body.get("password", "")),
                         str(body.get("setup_key", "")),
                         remember_me=remember_me,
+                        client_id=client_id,
                     )
                     self._send_json(
                         {"ok": True, "csrf_token": csrf, "remember_me": remember_me},
@@ -675,6 +724,7 @@ def make_handler(ctx: AppContext):
                         str(body.get("username", "")),
                         str(body.get("password", "")),
                         remember_me=remember_me,
+                        client_id=client_id,
                     )
                     self._send_json(
                         {"ok": True, "csrf_token": csrf, "remember_me": remember_me},
@@ -685,8 +735,15 @@ def make_handler(ctx: AppContext):
                     return
 
                 if path == "/api/v1/auth/logout":
-                    ctx.auth.logout(self.headers.get("Cookie", ""))
-                    self._send_json({"ok": True}, extra_headers={"Set-Cookie": ctx.auth.build_clear_cookie_header()})
+                    cookie_hdr = self.headers.get("Cookie", "")
+                    if ctx.auth.require_auth and ctx.auth.get_session_from_cookie(cookie_hdr) is not None:
+                        if not self._check_auth(write=True):
+                            return
+                    ctx.auth.logout(cookie_hdr)
+                    self._send_json(
+                        {"ok": True},
+                        extra_headers={"Set-Cookie": ctx.auth.build_clear_cookie_header(secure=is_https)},
+                    )
                     return
 
                 if not self._check_auth(write=True):
@@ -1019,6 +1076,12 @@ def make_handler(ctx: AppContext):
                     return
 
                 self._send_json({"error": "Route nicht gefunden"}, HTTPStatus.NOT_FOUND)
+            except RateLimitError as exc:
+                self._send_json(
+                    {"error": str(exc)},
+                    HTTPStatus.TOO_MANY_REQUESTS,
+                    extra_headers={"Retry-After": str(exc.retry_after)},
+                )
             except (ValueError, UnsafeUrlError) as exc:
                 self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
             except RuntimeError as exc:
@@ -1059,6 +1122,12 @@ def make_handler(ctx: AppContext):
                     return
 
                 self._send_json({"error": "Route nicht gefunden"}, HTTPStatus.NOT_FOUND)
+            except RateLimitError as exc:
+                self._send_json(
+                    {"error": str(exc)},
+                    HTTPStatus.TOO_MANY_REQUESTS,
+                    extra_headers={"Retry-After": str(exc.retry_after)},
+                )
             except (ValueError, UnsafeUrlError) as exc:
                 self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
             except Exception as exc:
@@ -1118,10 +1187,19 @@ def main() -> None:
         flush=True,
     )
     if app_ctx.auth.require_auth and not app_ctx.auth.is_initialized():
-        print(
-            f"[app] Ersteinrichtung: Einmal-Setup-Schluessel liegt in {app_ctx.auth.setup_key_path}",
-            flush=True,
-        )
+        if app_ctx.auth.setup_secret:
+            if app_ctx.auth.setup_secret_error:
+                print(f"[app] WARNUNG: {app_ctx.auth.setup_secret_error}", flush=True)
+            else:
+                print(
+                    "[app] Ersteinrichtung: SETUP_SECRET aus Umgebungsvariable aktiv (keine setup_key.txt noetig).",
+                    flush=True,
+                )
+        else:
+            print(
+                f"[app] Ersteinrichtung: Einmal-Setup-Schluessel liegt in {app_ctx.auth.setup_key_path}",
+                flush=True,
+            )
 
     try:
         server.serve_forever()

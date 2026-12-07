@@ -8,12 +8,15 @@ const I18N = {
     "auth.password_ph": "At least 8 characters",
     "auth.setup_key": "One-time setup key (from",
     "auth.setup_key_ph": "Key from local file",
+    "auth.setup_key_env": "Setup Secret",
+    "auth.setup_key_env_ph": "Your configured SETUP_SECRET",
     "auth.remember": "Stay signed in (90 days, survives container restarts)",
     "auth.setup_title": "First-Run Setup – Create Admin",
     "auth.setup_sub": "Enter one-time setup key from {file} and choose an admin password.",
+    "auth.setup_sub_env": "Enter the SETUP_SECRET from your container variable and choose an admin password.",
     "auth.setup_btn": "Create admin & sign in",
     "auth.login_title": "Stonkarr – Sign In",
-    "auth.login_sub": "Private access for your self-hosted Unraid instance.",
+    "auth.login_sub": "Private access for your self-hosted Stonkarr instance.",
     "auth.login_btn": "Sign in",
     "auth.logout": "Sign out",
     "auth.required": "Please sign in.",
@@ -36,7 +39,7 @@ const I18N = {
     "today.history": "Report History",
     "today.no_runs": "No reports stored yet.",
     "today.empty_title": "No daily briefing yet",
-    "today.empty_desc": "Start a Live Run above (after adding your Gemini API key in Settings & Push) or test immediately with a Demo Run.",
+    "today.empty_desc": "Start a Live Run above (after adding a Gemini or NVIDIA NIM API key in Settings & Push) or test immediately with a Demo Run.",
     "today.positions_title": "Positions & Watchlist (5 & 20 Trading Days)",
     "today.ideas_title": "New Ideas Outside Your List (max. 3)",
     "today.feedback_title": "Personal Note / Review for this Report",
@@ -228,7 +231,7 @@ const I18N = {
     "ops.env": "Environment",
     "ops.auth_active": "Auth enabled",
     "ops.yes": "Yes",
-    "ops.no_local": "No (Local)",
+    "ops.no_local": "Demo",
     "ops.auto_eyebrow": "Automation",
     "ops.sched_title": "Scheduler & Auto-Backup",
     "ops.bg_sched": "Background scheduler",
@@ -302,6 +305,12 @@ const I18N = {
     "toast.backup_done": "Backup created: {file}",
     "toast.run_not_found": "Run #{id} not found – showing latest report.",
     "toast.lang_saved": "Language switched to English.",
+    "legal.auth_note": "Uses only a strictly necessary HttpOnly session cookie (no tracking, no analytics, no third-party CDNs). Not financial advice.",
+    "legal.disclaimer_short": "Stonkarr is a personal research tool — not financial or investment advice. Use at your own risk.",
+    "legal.privacy_summary": "Privacy, Cookies & Legal Notice (MIT License)",
+    "legal.cookies_detail": "Strictly necessary storage only: Stonkarr sets one HttpOnly authentication cookie (stonkarr_session) and stores theme/language in browser localStorage. No tracking cookies, no analytics, no ads, and no third-party CDNs or remote fonts.",
+    "legal.data_detail": "Local-first privacy: API keys (/secrets/secrets.json), hashed sessions, and SQLite reports stay on your server. Share counts, monetary values, buy-in prices, and IBANs are never sent to external APIs or AI models, and imported Trade Republic CSVs are deleted immediately after parsing.",
+    "legal.providers_detail": "External providers: When you run live briefings, only public stock tickers, company names, and public news/price summaries are sent to the APIs you configure (e.g. Google Gemini, NVIDIA NIM, Alpaca, EODHD, Pushover). Licensed under the MIT License; see LICENSE, PRIVACY.md and SECURITY.md in the repository.",
   },
   de: {
     "brand.eyebrow": "Self-Hosted Aktienbriefing",
@@ -310,12 +319,15 @@ const I18N = {
     "auth.password_ph": "Mindestens 8 Zeichen",
     "auth.setup_key": "Einmal-Einrichtungsschluessel (aus",
     "auth.setup_key_ph": "Schluessel aus lokaler Datei",
+    "auth.setup_key_env": "Setup-Secret",
+    "auth.setup_key_env_ph": "Dein hinterlegtes SETUP_SECRET",
     "auth.remember": "Angemeldet bleiben (90 Tage, auch nach Container-Neustart)",
     "auth.setup_title": "Ersteinrichtung – Admin anlegen",
     "auth.setup_sub": "Einmal-Schluessel aus {file} eingeben und Admin-Passwort waehlen.",
+    "auth.setup_sub_env": "Gib dein SETUP_SECRET aus der Container-Variable ein und waehle ein Admin-Passwort.",
     "auth.setup_btn": "Admin anlegen & anmelden",
     "auth.login_title": "Stonkarr – Anmeldung",
-    "auth.login_sub": "Privater Zugang fuer deine Unraid-Instanz.",
+    "auth.login_sub": "Privater Zugang fuer deine selbst gehostete Stonkarr-Instanz.",
     "auth.login_btn": "Anmelden",
     "auth.logout": "Abmelden",
     "auth.required": "Bitte anmelden.",
@@ -338,7 +350,7 @@ const I18N = {
     "today.history": "Berichtshistorie",
     "today.no_runs": "Noch keine Berichte gespeichert.",
     "today.empty_title": "Noch kein Tagesbericht vorhanden",
-    "today.empty_desc": "Starte oben einen Live-Lauf (nachdem dein Gemini-Key unter Einstellungen & Push hinterlegt ist) oder teste sofort den Demo-Lauf.",
+    "today.empty_desc": "Starte oben einen Live-Lauf (nachdem ein Gemini- oder NVIDIA-NIM-Key unter Einstellungen & Push hinterlegt ist) oder teste sofort den Demo-Lauf.",
     "today.positions_title": "Positionen & Watchlist (5 & 20 Handelstage)",
     "today.ideas_title": "Neue Ideen ausserhalb deiner Liste (max. 3)",
     "today.feedback_title": "Eigene Notiz / Bewertung zu diesem Bericht",
@@ -530,7 +542,7 @@ const I18N = {
     "ops.env": "Umgebung",
     "ops.auth_active": "Auth aktiv",
     "ops.yes": "Ja",
-    "ops.no_local": "Nein (Lokal)",
+    "ops.no_local": "Demo",
     "ops.auto_eyebrow": "Automatik",
     "ops.sched_title": "Scheduler & Auto-Backup",
     "ops.bg_sched": "Hintergrund-Scheduler",
@@ -604,6 +616,12 @@ const I18N = {
     "toast.backup_done": "Backup erstellt: {file}",
     "toast.run_not_found": "Lauf #{id} nicht gefunden – zeige neuesten Bericht.",
     "toast.lang_saved": "Sprache auf Deutsch umgestellt und gespeichert.",
+    "legal.auth_note": "Verwendet nur ein technisch notwendiges HttpOnly-Session-Cookie (kein Tracking, keine Analyse, keine externen CDNs). Keine Anlageberatung.",
+    "legal.disclaimer_short": "Stonkarr ist ein privates Informations- und Recherchewerkzeug – keine Finanz- oder Anlageberatung. Nutzung auf eigenes Risiko.",
+    "legal.privacy_summary": "Datenschutz, Cookies & rechtlicher Hinweis (MIT-Lizenz)",
+    "legal.cookies_detail": "Nur technisch notwendiger Speicher: Stonkarr setzt ein einziges HttpOnly-Anmeldecookie (stonkarr_session) und speichert Theme/Sprache lokal im Browser (localStorage). Kein Tracking, keine Analyse-Tools, keine Werbung und keine externen CDNs oder Schriftarten.",
+    "legal.data_detail": "Lokaler Datenschutz: API-Schluessel (/secrets/secrets.json), gehashte Sessions und SQLite-Berichte bleiben auf deinem Server. Stueckzahlen, Geldbetraege, Kaufkurse und IBANs verlassen niemals deinen Server; importierte Trade-Republic-CSVs werden sofort nach dem Einlesen geloescht.",
+    "legal.providers_detail": "Externe Anbieter: Bei Live-Laeufen werden ausschliesslich oeffentliche Aktiensymbole, Unternehmensnamen sowie oeffentliche Kurs- und Nachrichtenzusammenfassungen an die von dir konfigurierten APIs gesendet (z. B. Google Gemini, NVIDIA NIM, Alpaca, EODHD, Pushover). Lizenziert unter MIT-Lizenz; Details siehe LICENSE, PRIVACY.md und SECURITY.md im Repository.",
   },
 };
 
@@ -856,11 +874,26 @@ function actionBadge(action) {
 function renderAuthScreenTexts() {
   const auth = state.auth || {};
   const setupWrap = document.getElementById("auth-setup-key-wrap");
+  const setupLabel = document.getElementById("auth-setup-key-label");
+  const setupInput = document.getElementById("auth-setup-key");
+  const errEl = document.getElementById("auth-error");
   if (!auth.initialized) {
     document.getElementById("auth-title").textContent = t("auth.setup_title");
-    document.getElementById("auth-subtitle").textContent = t("auth.setup_sub", {
-      file: auth.setup_key_file || "/secrets/setup_key.txt",
-    });
+    const useEnv = auth.setup_key_source === "env" || auth.setup_key_source === "env_invalid";
+    if (useEnv) {
+      document.getElementById("auth-subtitle").textContent = t("auth.setup_sub_env");
+      if (setupLabel) setupLabel.innerHTML = `${esc(t("auth.setup_key_env"))} (<code>SETUP_SECRET</code>)`;
+      if (setupInput) setupInput.placeholder = t("auth.setup_key_env_ph");
+    } else {
+      const keyFile = auth.setup_key_file || "/secrets/setup_key.txt";
+      document.getElementById("auth-subtitle").textContent = t("auth.setup_sub", { file: keyFile });
+      if (setupLabel) setupLabel.innerHTML = `${esc(t("auth.setup_key"))} <code>${esc(keyFile)}</code>)`;
+      if (setupInput) setupInput.placeholder = t("auth.setup_key_ph");
+    }
+    if (auth.setup_key_source === "env_invalid" && auth.setup_secret_error && errEl) {
+      errEl.textContent = auth.setup_secret_error;
+      errEl.classList.remove("hidden");
+    }
     document.getElementById("auth-submit").textContent = t("auth.setup_btn");
     setupWrap.classList.remove("hidden");
   } else {
@@ -1011,7 +1044,8 @@ function renderHeader() {
   const lo = document.getElementById("btn-logout");
   if (lo) {
     lo.addEventListener("click", async () => {
-      await fetch("/api/v1/auth/logout", { method: "POST" });
+      const headers = state.csrfToken ? { "X-CSRF-Token": state.csrfToken } : {};
+      await fetch("/api/v1/auth/logout", { method: "POST", headers });
       location.reload();
     });
   }

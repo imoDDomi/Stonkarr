@@ -1,21 +1,23 @@
 <?xml version="1.0"?>
 <Container version="2">
   <Name>stonkarr</Name>
-  <Repository>ghcr.io/YOUR-GITHUB-USER/stonkarr:stable</Repository>
+  <Repository>ghcr.io/imoddomi/stonkarr:stable</Repository>
   <Registry>https://ghcr.io</Registry>
   <Network>bridge</Network>
   <Shell>sh</Shell>
   <Privileged>false</Privileged>
-  <Overview>Stonkarr – Self-hosted daily equity intelligence &amp; briefing assistant (5 &amp; 20 trading days) with local SQLite database, trading-day scheduler, automatic Trade Republic CSV watch-folder import, online backups, dark/light glass UI, EN/DE language support, and Pushover alerts with clickable run links. Replace YOUR-GITHUB-USER with your lowercase GitHub username.</Overview>
+  <Project>https://github.com/imoDDomi/stonkarr</Project>
+  <Support>https://github.com/imoDDomi/stonkarr/issues</Support>
+  <Overview>Stonkarr – Self-hosted daily equity intelligence &amp; briefing assistant (5 &amp; 20 trading days) with flexible Google Gemini &amp; NVIDIA NIM AI models, live model discovery, local SQLite Forecast Journal, automatic Trade Republic CSV watch-folder import, online backups, dark/light glass UI, EN/DE language support, Pushover action alerts, and mandatory admin login with persistent 90-day sessions.</Overview>
   <Category>Productivity: Tools:</Category>
   <WebUI>http://[IP]:[PORT:8080]</WebUI>
-  <Icon>http://127.0.0.1:8088/icon.png</Icon>
-  <ExtraParams>--restart=unless-stopped --memory=1g --cpus=2</ExtraParams>
+  <Icon>https://raw.githubusercontent.com/imoDDomi/stonkarr/main/app/static/icon.png</Icon>
+  <ExtraParams>--restart=unless-stopped --memory=1g --cpus=2 --security-opt=no-new-privileges:true --cap-drop=ALL</ExtraParams>
   <Config Name="WebUI Port" Target="8080" Default="8088" Mode="tcp" Description="Local host port for the Web UI" Type="Port" Display="always" Required="true" Mask="false">8088</Config>
   <Config Name="Data Directory (/data)" Target="/data" Default="/mnt/cache/appdata/stonkarr/data" Mode="rw" Description="SQLite database (WAL) and automatic online backups – keep on local cache/pool (never SMB/NFS)." Type="Path" Display="always" Required="true" Mask="false">/mnt/cache/appdata/stonkarr/data</Config>
-  <Config Name="Secrets Directory (/secrets)" Target="/secrets" Default="/mnt/cache/appdata/stonkarr/secrets" Mode="rw" Description="Isolated directory for API keys, admin auth, hashed persistent sessions, and one-time setup key." Type="Path" Display="always" Required="true" Mask="false">/mnt/cache/appdata/stonkarr/secrets</Config>
-  <Config Name="CSV Import Folder (/import)" Target="/import" Default="/mnt/cache/appdata/stonkarr/import" Mode="rw" Description="Drop official Trade Republic transaction CSVs here: Stonkarr updates stocks, auto-enriches metadata, discards monetary values, and deletes the CSV immediately." Type="Path" Display="always" Required="false" Mask="false">/mnt/cache/appdata/stonkarr/import</Config>
+  <Config Name="Secrets Directory (/secrets)" Target="/secrets" Default="/mnt/cache/appdata/stonkarr/secrets" Mode="rw" Description="Isolated directory for API keys, mandatory admin auth, hashed 90-day sessions, and one-time setup_key.txt." Type="Path" Display="always" Required="true" Mask="false">/mnt/cache/appdata/stonkarr/secrets</Config>
+  <Config Name="CSV Import Folder (/import)" Target="/import" Default="/mnt/cache/appdata/stonkarr/import" Mode="rw" Description="Drop official Trade Republic transaction CSVs here: Stonkarr updates held/sold stocks, auto-enriches metadata, discards monetary values, and deletes the CSV immediately." Type="Path" Display="always" Required="false" Mask="false">/mnt/cache/appdata/stonkarr/import</Config>
   <Config Name="Timezone" Target="TZ" Default="Europe/Berlin" Mode="" Description="IANA timezone for container logs and default trading-day schedule" Type="Variable" Display="always" Required="true" Mask="false">Europe/Berlin</Config>
-  <Config Name="Require Login" Target="REQUIRE_AUTH" Default="1" Mode="" Description="1 = Admin login + one-time setup key enabled (recommended), 0 = only if access is already protected by VPN/reverse proxy" Type="Variable" Display="always" Required="false" Mask="false">1</Config>
-  <Config Name="External Base URL (optional)" Target="EXTERNAL_BASE_URL" Default="" Mode="" Description="Web UI URL for clickable run links in Pushover (e.g. http://192.168.178.50:8088 or https://stonkarr.my-vpn.local) – also configurable directly inside the Web UI." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+  <Config Name="Setup Secret (First-Run)" Target="SETUP_SECRET" Default="" Mode="" Description="Paste your own random secret (min. 16 chars, e.g. from https://generate-secret.vercel.app/32, https://randomkeygen.com, a password manager, or `openssl rand -hex 24`) to unlock First-Run Admin Setup directly in the Web UI without terminal access. Leave blank to auto-generate /secrets/setup_key.txt instead." Type="Variable" Display="always" Required="false" Mask="true"></Config>
+  <Config Name="External Base URL (optional)" Target="EXTERNAL_BASE_URL" Default="" Mode="" Description="Web UI URL for clickable run links in Pushover (e.g. http://192.168.178.50:8088 or https://stonkarr.my-domain.com) – also configurable directly inside the Web UI." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
 </Container>

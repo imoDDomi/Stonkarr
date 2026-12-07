@@ -1,103 +1,79 @@
-# Unraid Setup & Zero-Maintenance Operations
+# Unraid Setup & Operations Guide
 
-This guide sets up **Stonkarr** on Unraid so day-to-day maintenance is close to zero:
-- **Updates:** Every push to `main` (or `v*` release tag) runs tests + container smoke tests in GitHub Actions and publishes `ghcr.io/<your-name>/stonkarr:stable`. Unraid *CA Auto Update Applications* pulls verified updates overnight.
-- **Data & Backups:** All state lives on your Unraid cache under `/mnt/cache/appdata/stonkarr/` (or `/mnt/user/appdata/stonkarr/`), with automatic WAL-safe SQLite backups before every schema migration and once daily.
-- **Trade Republic CSV Auto-Import:** Drop an official Trade Republic transaction CSV into `/import` — Stonkarr updates held/sold stocks, auto-enriches metadata, discards all Euro/share amounts and IBANs, and deletes the CSV immediately.
-- **Phone Alerts:** Concise **Pushover** notifications highlight immediate Buy/Sell actions with a clickable deep link (`/?run=<id>`) straight to the report.
+This guide walks you through running **Stonkarr** on Unraid using the public prebuilt image **`ghcr.io/imoddomi/stonkarr:stable`** — no GitHub account, fork, or access token required.
 
----
-
-## Step 1: Push Repository to GitHub
-
-1. Create a GitHub repository named `stonkarr` (**private** or **public**, without initializing README/License).
-2. Push from your workstation (replace `YOUR-GITHUB-USER`):
-
-```bash
-git init -b main
-git add .
-git status   # Verify .local/ is NOT listed!
-git commit -m "Release v1.2.0: Stonkarr"
-git tag -a v1.2.0 -m "Stonkarr v1.2.0"
-git remote add origin https://github.com/YOUR-GITHUB-USER/stonkarr.git
-git push --follow-tags
-```
-
-3. Check the GitHub **Actions** tab: **CI & Publish to GHCR** runs all tests + the container smoke test and publishes:
-   - `ghcr.io/<your-github-user>/stonkarr:stable`
-   - `ghcr.io/<your-github-user>/stonkarr:v1.2.0`
-   - `ghcr.io/<your-github-user>/stonkarr:sha-<commit>`
-
-> **Note:** GitHub usernames in GHCR image paths must be **lowercase**. If your repo is public and you also set the GHCR package visibility to *Public*, you can skip Step 2.
+- **Single Non-Root Container:** Runs as Unraid-native `UID 99:100` (`nobody:users`) with built-in `HEALTHCHECK` and clean `SIGTERM` shutdown.
+- **Mandatory Security:** Admin login is always enforced, unlocked via your own **`SETUP_SECRET`** container variable (from any secret/password generator, no terminal lookup needed — with automatic `/secrets/setup_key.txt` fallback if left blank), with persistent 90-day *"Stay signed in"* sessions that survive container restarts and updates.
+- **Persistent Data & Auto-Backups:** All state lives on your Unraid cache under `/mnt/cache/appdata/stonkarr/` with automatic WAL-safe SQLite online backups before schema migrations and once daily.
+- **Automatic Updates:** Works seamlessly with Unraid *CA Auto Update Applications*.
 
 ---
 
-## Step 2: Private GHCR Authentication on Unraid (Survives Reboots)
+## Step 1: Create Host Directories (Unraid Terminal)
 
-*Skip this step if your GHCR package is public.*
+Open the Unraid Terminal and create the three separated directories owned by `99:100` (`nobody:users`):
 
-1. On GitHub: **Settings → Developer settings → Personal access tokens → Tokens (classic) → Generate new token (classic)**.
-2. Select **only** the **`read:packages`** scope (listed underneath `write:packages`) → copy the token.
-3. In the **Unraid Terminal**, create the host directories with Unraid UID `99:100` (`nobody:users`) and store the read-only PAT as `root:root` (`0600`):
-
-```bash
-mkdir -p /mnt/cache/appdata/stonkarr/data /mnt/cache/appdata/stonkarr/secrets /mnt/cache/appdata/stonkarr/import
-chown -R 99:100 /mnt/cache/appdata/stonkarr
-printf '%s' 'YOUR_READ_PACKAGES_PAT' > /mnt/cache/appdata/stonkarr/secrets/ghcr.pat
-chmod 600 /mnt/cache/appdata/stonkarr/secrets/ghcr.pat
-tr -d '\r\n' < /mnt/cache/appdata/stonkarr/secrets/ghcr.pat | docker login ghcr.io --username YOUR-GITHUB-USER --password-stdin
-```
-
-4. **Persist across Unraid reboots:** Unraid stores `/root/.docker/config.json` in RAM.
-   - Install the **User Scripts** plugin.
-   - Create a script `stonkarr-ghcr-login` using [deploy/unraid-ghcr-login.sh](../deploy/unraid-ghcr-login.sh), set your GitHub username and `PAT_FILE`, and schedule it **At Startup of Array**.
-
----
-
-## Step 3: Create the Unraid Container
-
-If you skipped Step 2, first create the directories in the Unraid Terminal:
 ```bash
 mkdir -p /mnt/cache/appdata/stonkarr/data /mnt/cache/appdata/stonkarr/secrets /mnt/cache/appdata/stonkarr/import
 chown -R 99:100 /mnt/cache/appdata/stonkarr
 ```
 
-### Option A: Unraid Template
-1. Copy [deploy/unraid-template.xml](../deploy/unraid-template.xml) to `/boot/config/plugins/dockerMan/templates-user/my-stonkarr.xml`.
-2. Open **Docker → Add Container**, select `stonkarr`, replace `YOUR-GITHUB-USER` in **Repository** with your lowercase GitHub username, verify paths, and click **Apply**.
+> **Important:** Keep `/data` on a local cache/pool drive (such as `/mnt/cache/appdata/...`) rather than an SMB/NFS share, because SQLite runs in WAL mode.
+
+---
+
+## Step 2: Create the Unraid Container
+
+### Option A: Using the Unraid Template (Fastest)
+
+1. Download [deploy/unraid-template.xml](../deploy/unraid-template.xml) directly onto your Unraid flash drive:
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/imoDDomi/stonkarr/main/deploy/unraid-template.xml \
+     -o /boot/config/plugins/dockerMan/templates-user/my-stonkarr.xml
+   ```
+2. In Unraid, open **Docker → Add Container**, select **`stonkarr`** from the **Template** dropdown, verify your host paths and port (`8088`), and click **Apply**.
 
 ### Option B: Manual Container Setup (**Docker → Add Container**)
-- **Name:** `stonkarr`
-- **Repository:** `ghcr.io/<your-github-user>/stonkarr:stable`
-- **Extra Parameters:** `--restart=unless-stopped --memory=1g --cpus=2`
-- **WebUI:** `http://[IP]:[PORT:8080]`
-- **Icon URL** *(toggle **Advanced View** top right)*: `http://127.0.0.1:8088/icon.png` *(or `http://<UNRAID-IP>:8088/icon.png` — served directly by Stonkarr without auth, so it works even with a private GitHub repository; adjust `8088` if you change the Host Port)*
-- **Port:** Container `8080` → Host `8088` (`TCP`)
-- **Path 1:** Container `/data` → Host `/mnt/cache/appdata/stonkarr/data` (`RW`) *(keep on local cache/pool, never SMB/NFS)*
-- **Path 2:** Container `/secrets` → Host `/mnt/cache/appdata/stonkarr/secrets` (`RW`)
-- **Path 3:** Container `/import` → Host `/mnt/cache/appdata/stonkarr/import` (`RW`)
-- **Variable 1:** `TZ` = `Europe/Berlin`
-- **Variable 2:** `REQUIRE_AUTH` = `1`
-- **Variable 3 (optional):** `EXTERNAL_BASE_URL` = e.g. `http://192.168.178.50:8088` (can also be configured in the Web UI)
+
+Toggle **Advanced View** (top right) and enter:
+
+| Field | Value |
+| ----- | ----- |
+| **Name** | `stonkarr` |
+| **Repository** | `ghcr.io/imoddomi/stonkarr:stable` |
+| **Extra Parameters** | `--restart=unless-stopped --memory=1g --cpus=2 --security-opt=no-new-privileges:true --cap-drop=ALL` |
+| **WebUI** | `http://[IP]:[PORT:8080]` |
+| **Icon URL** | `https://raw.githubusercontent.com/imoDDomi/stonkarr/main/app/static/icon.png` *(or locally `http://127.0.0.1:8088/icon.png`)* |
+| **Port** | Container `8080` → Host `8088` (`TCP`) |
+| **Path 1** | Container `/data` → Host `/mnt/cache/appdata/stonkarr/data` (`RW`) |
+| **Path 2** | Container `/secrets` → Host `/mnt/cache/appdata/stonkarr/secrets` (`RW`) |
+| **Path 3** | Container `/import` → Host `/mnt/cache/appdata/stonkarr/import` (`RW`) |
+| **Variable 1** | `TZ` = `Europe/Berlin` *(or your local IANA timezone)* |
+| **Variable 2** | `SETUP_SECRET` = *(paste a random secret, min. 16 chars — e.g. from `https://generate-secret.vercel.app/32`, `https://randomkeygen.com`, a password manager, or `openssl rand -hex 24`; leave blank to auto-generate `/secrets/setup_key.txt`)* |
+| **Variable 3 (optional)** | `EXTERNAL_BASE_URL` = e.g. `http://192.168.178.50:8088` *(for clickable Pushover links — also configurable in the Web UI)* |
+
+Click **Apply** to pull and start Stonkarr.
 
 ---
 
-## Step 4: First Sign-In, API Keys & Language
+## Step 3: First Sign-In & Configuration
 
-1. Read the one-time setup key in the Unraid Terminal:
-   ```bash
-   cat /mnt/cache/appdata/stonkarr/secrets/setup_key.txt
-   ```
-2. Open `http://<UNRAID-IP>:8088`, enter the setup key, choose your admin password, and keep **Stay signed in (90 days)** checked (persists across container restarts and updates).
-3. Switch between **English** (default) and **German** or **Dark / Light** mode at any time in the top-right header bar.
-4. Open **Settings & Push**:
-   - Save your free API keys (**Gemini**, **Alpaca Key ID + Secret**, **EODHD**) and **Pushover App Token + User Key**.
-   - Enable Pushover alerts and click **Send Pushover test** to verify the clickable run link.
-5. Open **Today** and run **Start Live Run** once to verify end-to-end operation.
+1. Open **`http://<UNRAID-IP>:8088`** in your browser.
+2. Enter your **`SETUP_SECRET`** from Step 2, choose your admin username and a strong password (8+ characters), and keep **Stay signed in (90 days)** checked.
+   - *(Fallback if you left `SETUP_SECRET` blank: read the auto-generated key via `cat /mnt/cache/appdata/stonkarr/secrets/setup_key.txt` in the Unraid Terminal — it is deleted automatically after setup.)*
+   - Once your admin account is created, setup is permanently locked (you may leave or remove `SETUP_SECRET`), and your hashed session in `/secrets/sessions.json` survives container restarts and updates.
+   - **Forgot admin password later?** Stop Stonkarr, delete `/mnt/cache/appdata/stonkarr/secrets/auth.json`, and restart to re-run initial setup with `SETUP_SECRET` (your reports and stocks in `/data` remain untouched).
+4. Switch between **English** (default) and **German** or **Dark / Light** mode at any time in the top-right header bar.
+5. Open **Settings & Push**:
+   - Enter your own free API keys (**Google Gemini** and/or **NVIDIA NIM**, plus **Alpaca**, **EODHD**, and optional **Pushover**).
+   - Click **Refresh models** to load all models currently reachable with your API key, pick your primary/fallback models, and verify them with **Test Gemini** / **Test NVIDIA**.
+   - Click **Save settings** and optionally **Send Pushover test**.
+6. Open **Portfolio & Stocks** to add your stocks (only **Symbol + Name** needed) or drop a Trade Republic transaction CSV into `/mnt/cache/appdata/stonkarr/import` (private monetary/share amounts are discarded and the CSV is deleted immediately).
+7. Open **Today** and click **Start Live Run** to verify everything end-to-end.
 
 ---
 
-## Step 5: Automatic Overnight Updates
+## Step 4: Automatic Overnight Updates
 
 1. Install **CA Auto Update Applications** from Unraid Community Applications.
 2. Open **Settings → Auto Update Applications → Docker Auto Update Settings**:
@@ -105,7 +81,19 @@ chown -R 99:100 /mnt/cache/appdata/stonkarr
 
 ---
 
-## Step 6: 60-Second Rollback
+## Step 5: 60-Second Rollback
 
-1. **Image rollback:** In Unraid → **Docker → `stonkarr` → Edit** → change `:stable` to the previous release or commit tag (e.g. `:v1.1.0` or `:sha-<12-chars>`) → **Apply**.
-2. **Database restore (only if needed):** Stop the container, copy the desired backup from `/mnt/cache/appdata/stonkarr/data/backups/app-*.sqlite` to `/mnt/cache/appdata/stonkarr/data/app.sqlite` (remove any `app.sqlite-wal` / `app.sqlite-shm` files, run `chown 99:100 ...`), and start the container again.
+1. **Image rollback:** In Unraid → **Docker → `stonkarr` → Edit** → change `:stable` to a specific version tag (e.g. `ghcr.io/imoddomi/stonkarr:v2.0.0`) → **Apply**.
+2. **Database restore (only if needed):** Stop the container, copy the desired backup from `/mnt/cache/appdata/stonkarr/data/backups/app-*.sqlite` to `/mnt/cache/appdata/stonkarr/data/app.sqlite` (remove any `app.sqlite-wal` / `app.sqlite-shm` files, run `chown 99:100 /mnt/cache/appdata/stonkarr/data/app.sqlite`), and start the container again.
+
+---
+
+## Appendix: Running Your Own Private Fork (Optional)
+
+If you fork Stonkarr into a **private** GitHub repository and publish a private GHCR package, Unraid needs a `read:packages` Personal Access Token (classic) stored outside RAM:
+
+1. Store your PAT as `0600` in `/mnt/cache/appdata/stonkarr/secrets/ghcr.pat` and run:
+   ```bash
+   tr -d '\r\n' < /mnt/cache/appdata/stonkarr/secrets/ghcr.pat | docker login ghcr.io --username YOUR-GITHUB-USER --password-stdin
+   ```
+2. Install the **User Scripts** plugin, create a script using [deploy/unraid-ghcr-login.sh](../deploy/unraid-ghcr-login.sh) scheduled **At Startup of Array** (since Unraid stores `/root/.docker/config.json` in RAM), and point **Repository** to `ghcr.io/<your-lowercase-github-user>/stonkarr:stable`.

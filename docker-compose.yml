@@ -1,0 +1,46 @@
+# Stonkarr – Ready-to-run Docker Compose setup
+#
+# Quick start:
+#   1. Create local data directories with container UID/GID 99:100 (nobody:users):
+#        mkdir -p data secrets import && sudo chown -R 99:100 data secrets import
+#   2. Generate a random secret (min. 16 chars — e.g. from https://generate-secret.vercel.app/32,
+#      https://randomkeygen.com, your password manager, or `openssl rand -hex 24`) and set
+#      SETUP_SECRET below or in a local .env file (or leave blank to auto-generate secrets/setup_key.txt).
+#   3. Start Stonkarr:
+#        docker compose up -d
+#   4. Open http://localhost:8088, enter your SETUP_SECRET, create your admin password, and check
+#      "Stay signed in (90 days)".
+#
+# Security tip: Keep Stonkarr on your trusted LAN/VPN or place an HTTPS reverse proxy
+# (Caddy / Traefik / Nginx Proxy Manager) forwarding X-Forwarded-Proto: https in front of it.
+
+services:
+  stonkarr:
+    image: ghcr.io/imoddomi/stonkarr:stable
+    container_name: stonkarr
+    restart: unless-stopped
+    ports:
+      - "8088:8080"
+    environment:
+      # IANA timezone for container logs and default trading-day schedule
+      - TZ=Europe/Berlin
+      # First-run setup secret (min. 16 random chars from a secret generator or `openssl rand -hex 24`).
+      # Unlocks initial admin account creation in the Web UI without needing terminal access.
+      # If left empty, Stonkarr auto-generates a one-time key in secrets/setup_key.txt.
+      - SETUP_SECRET=${SETUP_SECRET:-}
+      # Optional: Web UI URL used for clickable deep links in Pushover alerts
+      # (can also be configured directly inside the Web UI under Settings & Push)
+      # - EXTERNAL_BASE_URL=http://192.168.1.50:8088
+    volumes:
+      # SQLite WAL database & automatic online backups (keep on local disk, never SMB/NFS)
+      - ./data:/data
+      # Isolated directory for API keys, admin auth, hashed persistent sessions & fallback setup_key.txt
+      - ./secrets:/secrets
+      # Trade Republic CSV watch folder (files are deleted immediately after parsing)
+      - ./import:/import
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 1g
+    cpus: 2.0

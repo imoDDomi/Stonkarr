@@ -32,9 +32,8 @@ cmd_setup() {
 cmd_start() {
   local port="${PORT:-8080}"
   local host="${HOST:-127.0.0.1}"
-  echo "[dev] Starte Stonkarr (Lokal, Live-Profil) auf http://${host}:${port} ..."
+  echo "[dev] Starte Stonkarr (Lokal, Live-Profil mit verpflichtendem Admin-Login) auf http://${host}:${port} ..."
   APP_ENV=development \
-  REQUIRE_AUTH="${REQUIRE_AUTH:-0}" \
   DEMO_MODE="${DEMO_MODE:-0}" \
   DATA_DIR="${DATA_DIR:-$ROOT_DIR/.local}" \
   SECRETS_DIR="${SECRETS_DIR:-$ROOT_DIR/.local}" \
@@ -46,7 +45,6 @@ cmd_demo() {
   local host="${HOST:-127.0.0.1}"
   echo "[dev] Starte Stonkarr im isolierten Demo-Modus (0 externe API-Aufrufe) auf http://${host}:${port} ..."
   APP_ENV=development \
-  REQUIRE_AUTH=0 \
   DEMO_MODE=1 \
   DATA_DIR="${DATA_DIR:-$ROOT_DIR/.local/demo}" \
   SECRETS_DIR="${SECRETS_DIR:-$ROOT_DIR/.local/demo}" \
@@ -62,15 +60,15 @@ cmd_check() {
   echo "[dev] 1/5 Python-Syntax & Bytecode-Pruefung ($("$PY" --version)) ..."
   "$PY" -m compileall -q app tests
 
-  echo "[dev] 2/5 Lizenz- & Drittanbieter-Pruefung ..."
-  for req_file in LICENSE THIRD_PARTY_NOTICES.md deploy/Dockerfile deploy/unraid-template.xml; do
+  echo "[dev] 2/5 Lizenz-, Datenschutz-, Sicherheits- & Deploy-Dateien pruefen ..."
+  for req_file in LICENSE THIRD_PARTY_NOTICES.md SECURITY.md PRIVACY.md docker-compose.yml deploy/Dockerfile deploy/unraid-template.xml; do
     if [ ! -f "$ROOT_DIR/$req_file" ]; then
       echo "FEHLER: Pflichtdatei fehlt: $req_file" >&2
       exit 1
     fi
   done
 
-  echo "[dev] 3/5 Standardbibliothek-Only & Frontend-DOM-Pruefung ..."
+  echo "[dev] 3/5 Standardbibliothek-Only, CSP, i18n & Frontend-DOM-Pruefung ..."
   "$PY" - <<'PYEOF'
 import ast
 import pathlib
@@ -120,6 +118,24 @@ if missing_ids:
     print(f"FEHLER: DOM-IDs in app.js fehlen in index.html: {missing_ids}", file=sys.stderr)
     sys.exit(1)
 
+# Strikte CSP-Pruefung: keine Inline-<script>-Bloecke in index.html erlaubt
+inline_scripts = re.findall(r'<script(?![^>]*\bsrc=)[^>]*>', html_text, flags=re.IGNORECASE)
+if inline_scripts:
+    print(f"FEHLER: Inline-<script>-Tag in index.html gefunden (verletzt strict CSP script-src 'self'): {inline_scripts}", file=sys.stderr)
+    sys.exit(1)
+
+# i18n-Vollstaendigkeit EN == DE pruefen
+m_en = re.search(r'\ben:\s*\{(.*?)\n  \},\n  de:\s*\{', js_text, flags=re.S)
+m_de = re.search(r'\bde:\s*\{(.*?)\n  \},\n\};', js_text, flags=re.S)
+if not m_en or not m_de:
+    print("FEHLER: Konnte I18N EN/DE Bloecke in app.js nicht parsen.", file=sys.stderr)
+    sys.exit(1)
+en_keys = set(re.findall(r'"([^"]+)"\s*:', m_en.group(1)))
+de_keys = set(re.findall(r'"([^"]+)"\s*:', m_de.group(1)))
+if en_keys != de_keys:
+    print(f"FEHLER: i18n-Abweichung! Nur EN: {sorted(en_keys - de_keys)} | Nur DE: {sorted(de_keys - en_keys)}", file=sys.stderr)
+    sys.exit(1)
+
 # Sicherstellen, dass keine externen CDNs in HTML/CSS eingebunden werden
 css_text = (root / "app/static/styles.css").read_text(encoding="utf-8")
 for name, content in [("index.html", html_text), ("styles.css", css_text)]:
@@ -128,7 +144,10 @@ for name, content in [("index.html", html_text), ("styles.css", css_text)]:
         print(f"FEHLER: Externe Asset-URL in {name} gefunden: {ext}", file=sys.stderr)
         sys.exit(1)
 
-print(f"OK: {len(list((root / 'app').glob('*.py')))} Module geprueft, {len(js_ids)} DOM-IDs abgeglichen, 0 externe CDNs.")
+print(
+    f"OK: {len(list((root / 'app').glob('*.py')))} Module geprueft, {len(js_ids)} DOM-IDs, "
+    f"{len(en_keys)} EN/DE i18n-Keys, 0 Inline-Scripts, 0 externe CDNs."
+)
 PYEOF
 
   echo "[dev] 4/5 Geheimnis- & Repo-Hygiene-Pruefung ..."
@@ -139,7 +158,7 @@ PYEOF
       echo "$tracked_secrets" >&2
       exit 1
     fi
-    if git grep -n -E 'AIzaSy[0-9A-Za-z_-]{20,}|ghp_[0-9A-Za-z]{20,}|github_pat_[0-9A-Za-z_]{20,}' -- ':!tests/*' ':!scripts/dev' >/dev/null 2>&1; then
+    if git grep -n -E 'AIzaSy[0-9A-Za-z_-]{20,}|nvapi-[0-9A-Za-z_-]{20,}|ghp_[0-9A-Za-z]{20,}|github_pat_[0-9A-Za-z_]{20,}' -- ':!tests/*' ':!scripts/dev' >/dev/null 2>&1; then
       echo "FEHLER: Moeglicher echter API-Key oder PAT im Repository gefunden!" >&2
       exit 1
     fi
@@ -187,64 +206,113 @@ cmd_image_test() {
   # Container laeuft als Unraid-UID 99:100 (nobody:users)
   chmod 777 "$SMOKE_TMP_DIR/data" "$SMOKE_TMP_DIR/secrets" "$SMOKE_TMP_DIR/import"
 
-  echo "[dev] Starte Container #1 (${SMOKE_C1}) auf 127.0.0.1:${test_port} ..."
+  SETUP_SECRET_GEN="$("$PY" -c "import secrets; print(secrets.token_hex(24))")"
+
+  echo "[dev] Starte Container #1 (${SMOKE_C1}) mit verpflichtendem Admin-Login & SETUP_SECRET auf 127.0.0.1:${test_port} ..."
   "$SMOKE_RUNTIME" run -d \
     --name "$SMOKE_C1" \
+    --security-opt no-new-privileges:true \
+    --cap-drop ALL \
+    -e "SETUP_SECRET=${SETUP_SECRET_GEN}" \
     -p "127.0.0.1:${test_port}:8080" \
-    -e DEMO_MODE=1 \
-    -e REQUIRE_AUTH=0 \
     -v "$SMOKE_TMP_DIR/data:/data" \
     -v "$SMOKE_TMP_DIR/secrets:/secrets" \
     -v "$SMOKE_TMP_DIR/import:/import" \
     "$image_tag" >/dev/null
 
-  SMOKE_URL="http://127.0.0.1:${test_port}" "$PY" - <<'PYEOF'
+  SMOKE_URL="http://127.0.0.1:${test_port}" \
+  SMOKE_SETUP_KEY="$SETUP_SECRET_GEN" \
+  SMOKE_COOKIE_FILE="$SMOKE_TMP_DIR/cookie.txt" \
+  "$PY" - <<'PYEOF'
 import json
 import os
-import sys
+import pathlib
 import time
+import urllib.error
 import urllib.request
 
 base = os.environ["SMOKE_URL"]
-
-def wait_ready():
-    deadline = time.time() + 25.0
-    last_err = None
-    while time.time() < deadline:
-        try:
-            with urllib.request.urlopen(f"{base}/health/ready", timeout=2) as r:
-                if r.status == 200:
-                    data = json.loads(r.read().decode("utf-8"))
-                    if data.get("status") == "ok":
-                        return data
-        except Exception as exc:
-            last_err = exc
-        time.sleep(0.5)
+setup_key = os.environ["SMOKE_SETUP_KEY"]
+cookie_file = pathlib.Path(os.environ["SMOKE_COOKIE_FILE"])
+deadline = time.time() + 25.0
+last_err = None
+ready = None
+while time.time() < deadline:
+    try:
+        with urllib.request.urlopen(f"{base}/health/ready", timeout=2) as r:
+            if r.status == 200:
+                data = json.loads(r.read().decode("utf-8"))
+                if data.get("status") == "ok":
+                    ready = data
+                    break
+    except Exception as exc:
+        last_err = exc
+    time.sleep(0.5)
+if not ready:
     raise RuntimeError(f"Container nicht bereit: {last_err}")
-
-ready = wait_ready()
 print("[smoke] Ready #1:", ready)
+assert ready["demo_mode"] is False
 
-with urllib.request.urlopen(f"{base}/health/live", timeout=3) as r:
+with urllib.request.urlopen(f"{base}/", timeout=3) as r:
     assert r.status == 200
+    assert "script-src 'self'" in (r.headers.get("Content-Security-Policy") or "")
+    assert r.headers.get("X-Frame-Options") == "DENY"
+    assert r.headers.get("X-Content-Type-Options") == "nosniff"
+    assert r.headers.get("Referrer-Policy") == "no-referrer"
 
-req = urllib.request.Request(
-    f"{base}/api/v1/runs",
-    data=json.dumps({"mode": "demo"}).encode("utf-8"),
+with urllib.request.urlopen(f"{base}/api/v1/auth/status", timeout=3) as r:
+    st = json.loads(r.read().decode("utf-8"))
+    assert st["require_auth"] is True
+    assert st["initialized"] is False
+    assert st["setup_key_source"] == "env"
+
+try:
+    urllib.request.urlopen(f"{base}/api/v1/state", timeout=3)
+    raise AssertionError("Erwartete 401 vor Anmeldung!")
+except urllib.error.HTTPError as exc:
+    assert exc.code == 401, f"Erwartete 401, erhalten: {exc.code}"
+print("[smoke] Pflicht-Login + SETUP_SECRET-Modus vor Setup bestaetigt (401).")
+
+req_setup = urllib.request.Request(
+    f"{base}/api/v1/auth/setup",
+    data=json.dumps(
+        {
+            "username": "admin",
+            "password": "SmokeTestPassword2026!",
+            "setup_key": setup_key,
+            "remember_me": True,
+        }
+    ).encode("utf-8"),
     headers={"Content-Type": "application/json"},
     method="POST",
 )
-with urllib.request.urlopen(req, timeout=15) as r:
+with urllib.request.urlopen(req_setup, timeout=5) as r:
+    assert r.status == 200
+    set_cookie = r.headers.get("Set-Cookie", "")
+    assert "HttpOnly" in set_cookie and "Max-Age=" in set_cookie
+    cookie_pair = set_cookie.split(";", 1)[0]
+    csrf = json.loads(r.read().decode("utf-8"))["csrf_token"]
+cookie_file.write_text(cookie_pair, encoding="utf-8")
+print("[smoke] Admin-Ersteinrichtung via SETUP_SECRET + 90-Tage-Session erfolgreich.")
+
+headers = {"Content-Type": "application/json", "Cookie": cookie_pair, "X-CSRF-Token": csrf}
+
+req_run = urllib.request.Request(
+    f"{base}/api/v1/runs",
+    data=json.dumps({"mode": "demo"}).encode("utf-8"),
+    headers=headers,
+    method="POST",
+)
+with urllib.request.urlopen(req_run, timeout=15) as r:
     assert r.status == 201
     res = json.loads(r.read().decode("utf-8"))
-    run_id = res["run"]["id"]
     assert res["run"]["status"] == "ok"
-    print(f"[smoke] Demo-Lauf #{run_id} erfolgreich erzeugt.")
+    print(f"[smoke] Demo-Lauf #{res['run']['id']} erfolgreich erzeugt.")
 
 req_bk = urllib.request.Request(
     f"{base}/api/v1/backups",
     data=b"{}",
-    headers={"Content-Type": "application/json"},
+    headers=headers,
     method="POST",
 )
 with urllib.request.urlopen(req_bk, timeout=10) as r:
@@ -253,27 +321,37 @@ with urllib.request.urlopen(req_bk, timeout=10) as r:
     print(f"[smoke] Online-Backup erzeugt: {bk['backup']['filename']}")
 PYEOF
 
-  echo "[dev] Stoppe Container #1 sauber (SIGTERM) und pruefe Neustart-Persistenz ..."
+  # Verifizieren, dass bei SETUP_SECRET keine setup_key.txt existiert und sessions.json persistiert wurde
+  "$SMOKE_RUNTIME" exec "$SMOKE_C1" test ! -f /secrets/setup_key.txt
+  "$SMOKE_RUNTIME" exec "$SMOKE_C1" test -f /secrets/sessions.json
+
+  echo "[dev] Stoppe Container #1 sauber (SIGTERM) und pruefe Daten- & Session-Persistenz nach Neustart ..."
   "$SMOKE_RUNTIME" stop -t 10 "$SMOKE_C1" >/dev/null
   "$SMOKE_RUNTIME" rm "$SMOKE_C1" >/dev/null
 
   "$SMOKE_RUNTIME" run -d \
     --name "$SMOKE_C2" \
+    --security-opt no-new-privileges:true \
+    --cap-drop ALL \
     -p "127.0.0.1:${test_port}:8080" \
-    -e DEMO_MODE=1 \
-    -e REQUIRE_AUTH=0 \
     -v "$SMOKE_TMP_DIR/data:/data" \
     -v "$SMOKE_TMP_DIR/secrets:/secrets" \
     -v "$SMOKE_TMP_DIR/import:/import" \
     "$image_tag" >/dev/null
 
-  SMOKE_URL="http://127.0.0.1:${test_port}" "$PY" - <<'PYEOF'
+  SMOKE_URL="http://127.0.0.1:${test_port}" \
+  SMOKE_COOKIE_FILE="$SMOKE_TMP_DIR/cookie.txt" \
+  "$PY" - <<'PYEOF'
 import json
 import os
+import pathlib
 import time
+import urllib.error
 import urllib.request
 
 base = os.environ["SMOKE_URL"]
+cookie_pair = pathlib.Path(os.environ["SMOKE_COOKIE_FILE"]).read_text(encoding="utf-8").strip()
+
 deadline = time.time() + 25.0
 while time.time() < deadline:
     try:
@@ -283,12 +361,19 @@ while time.time() < deadline:
     except Exception:
         time.sleep(0.5)
 
-with urllib.request.urlopen(f"{base}/api/v1/reports/latest", timeout=5) as r:
+try:
+    urllib.request.urlopen(f"{base}/api/v1/reports/latest", timeout=5)
+    raise AssertionError("Erwartete 401 ohne Session-Cookie nach Neustart!")
+except urllib.error.HTTPError as exc:
+    assert exc.code == 401
+
+req = urllib.request.Request(f"{base}/api/v1/reports/latest", headers={"Cookie": cookie_pair})
+with urllib.request.urlopen(req, timeout=5) as r:
     assert r.status == 200
     latest = json.loads(r.read().decode("utf-8"))
     assert latest["status"] == "ok"
     assert latest["mode"] == "demo"
-    print(f"[smoke] Persistenz nach Neustart bestaetigt: Bericht #{latest['id']} weiterhin vorhanden.")
+    print(f"[smoke] Persistenz nach Neustart bestaetigt: Bericht #{latest['id']} & 90-Tage-Session weiterhin gueltig.")
 PYEOF
 
   echo "[dev] Container-Smoke-Test fuer ${image_tag} erfolgreich bestanden!"

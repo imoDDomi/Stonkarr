@@ -3,6 +3,8 @@
 ## Original Code
 All original source code, icons, templates, and documentation in this repository (`app/`, `deploy/`, `scripts/`, `tests/`, `docs/`) are licensed under the **MIT License** (see [LICENSE](LICENSE)).
 
+See also [PRIVACY.md](PRIVACY.md) for data-flow and cookie disclosures and [SECURITY.md](SECURITY.md) for security policy and hardening guidance.
+
 ## Runtime Dependencies (Python)
 Stonkarr uses exclusively the **Python Standard Library** (zero external PyPI packages and zero external frontend CDNs or remote web fonts).
 
@@ -20,11 +22,12 @@ The OCI container image is based on the official Debian-based Python slim image:
   - Complete Debian copyright notices remain available inside the container at `/usr/share/doc/*/copyright`.
 
 ## External Services & Data Providers (Not Bundled)
-The following services are not distributed with this repository; operators optionally configure them using their own accounts and API keys:
+The following services are not distributed with this repository; self-hosters optionally configure them using their own accounts and API keys:
 
 - GitHub / GitHub Container Registry (GHCR)
-- Unraid OS / Docker Engine
+- Docker / Unraid OS
 - Google Gemini API (`generativelanguage.googleapis.com`)
+- NVIDIA NIM API (`integrate.api.nvidia.com`) and optional user-configured OpenAI-compatible inference endpoints
 - Alpaca Market Data API (`data.alpaca.markets`)
 - EODHD API (`eodhd.com`)
 - Frankfurter FX API (`api.frankfurter.dev`), European Central Bank (`ecb.europa.eu`), SEC EDGAR (`data.sec.gov`, `www.sec.gov`), EU TED (`api.ted.europa.eu`), Google News RSS (`news.google.com`), GDELT (`api.gdeltproject.org`), public media/IR RSS feeds

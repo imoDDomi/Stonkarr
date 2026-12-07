@@ -111,6 +111,9 @@ class SecretsStore:
             val = self.get(key)
             if val and len(val) >= 6:
                 vals.append(val)
+        setup_sec = os.environ.get("SETUP_SECRET", "").strip()
+        if setup_sec and len(setup_sec) >= 6:
+            vals.append(setup_sec)
         return vals
 
     def redact_text(self, text: str, extra_secrets: Iterable[str] = ()) -> str:

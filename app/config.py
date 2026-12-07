@@ -26,15 +26,11 @@ SESSIONS_PATH = SECRETS_DIR / "sessions.json"
 SETUP_KEY_PATH = SECRETS_DIR / "setup_key.txt"
 
 DEMO_MODE = os.environ.get("DEMO_MODE", "0").strip().lower() in ("1", "true", "yes")
-REQUIRE_AUTH = os.environ.get("REQUIRE_AUTH", "1" if APP_ENV == "production" else "0").strip().lower() in (
-    "1",
-    "true",
-    "yes",
-)
+SETUP_SECRET = os.environ.get("SETUP_SECRET", "").strip()
 EXTERNAL_BASE_URL = os.environ.get("EXTERNAL_BASE_URL", "").strip().rstrip("/")
 BUILD_SHA = os.environ.get("BUILD_SHA", "dev").strip()
 
-USER_AGENT = "Stonkarr/1.0 (private-nas-research; contact=local-user@example.invalid)"
+USER_AGENT = "Stonkarr/2.0 (self-hosted-research; contact=local-user@example.invalid)"
 
 # Bekannte Paywall-/Bot-Blocker-Domains (fuer transparente Kennzeichnung)
 PAYWALL_DOMAINS = {

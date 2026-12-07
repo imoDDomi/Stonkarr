@@ -9,23 +9,11 @@
   <link rel="icon" type="image/png" sizes="512x512" href="/icon.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
   <link rel="manifest" href="/manifest.webmanifest" />
-  <script>
-    (function () {
-      try {
-        if (localStorage.getItem("stonkarr_theme") === "light") {
-          document.documentElement.setAttribute("data-theme", "light");
-        }
-        var lang = localStorage.getItem("stonkarr_lang");
-        if (lang === "de" || lang === "en") {
-          document.documentElement.lang = lang;
-        }
-      } catch (e) {}
-    })();
-  </script>
+  <script src="/theme-init.js"></script>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <!-- Auth Overlay (active when REQUIRE_AUTH=1 e.g. on Unraid) -->
+  <!-- Mandatory Admin Auth Overlay (always active outside isolated DEMO_MODE) -->
   <div id="auth-screen" class="auth-screen hidden">
     <div class="card glass-panel auth-card">
       <div class="auth-head">
@@ -50,7 +38,7 @@
           <input id="auth-pass" type="password" required autocomplete="current-password" data-i18n-placeholder="auth.password_ph" placeholder="At least 8 characters" />
         </div>
         <div class="field hidden" id="auth-setup-key-wrap">
-          <label for="auth-setup-key"><span data-i18n="auth.setup_key">One-time setup key (from</span> <code>/secrets/setup_key.txt</code>)</label>
+          <label id="auth-setup-key-label" for="auth-setup-key"><span data-i18n="auth.setup_key">One-time setup key (from</span> <code>/secrets/setup_key.txt</code>)</label>
           <input id="auth-setup-key" type="password" autocomplete="off" data-i18n-placeholder="auth.setup_key_ph" placeholder="Key from local file" />
         </div>
         <label class="inline-check">
@@ -60,6 +48,9 @@
         <button id="auth-submit" class="btn btn-primary" type="submit">Sign in</button>
         <p id="auth-error" class="badge badge-error hidden"></p>
       </form>
+      <p class="auth-legal muted small" data-i18n="legal.auth_note">
+        Uses only a strictly necessary HttpOnly session cookie (no tracking, no analytics, no third-party CDNs). Not financial advice.
+      </p>
     </div>
   </div>
 
@@ -72,7 +63,7 @@
             <div class="eyebrow"><span class="status-dot"></span>&nbsp;&nbsp;<span data-i18n="brand.eyebrow">Self-Hosted Equity Briefing</span></div>
             <h1>
               Stonkarr
-              <span id="env-badge" class="badge badge-ok">v1.2</span>
+              <span id="env-badge" class="badge badge-ok">v2.0</span>
             </h1>
             <p class="subtitle mono" id="scheduler-subtitle">Daily equity intelligence (5 &amp; 20 trading days)</p>
           </div>
@@ -140,7 +131,7 @@
             <div id="report-empty" class="card empty-state">
               <h3 data-i18n="today.empty_title">No daily briefing yet</h3>
               <p class="muted" data-i18n="today.empty_desc">
-                Start a Live Run above (after adding your Gemini API key in Settings &amp; Push) or test immediately with a Demo Run.
+                Start a Live Run above (after adding a Gemini or NVIDIA NIM API key in Settings &amp; Push) or test immediately with a Demo Run.
               </p>
             </div>
 
@@ -614,6 +605,28 @@
         </div>
       </section>
     </main>
+
+    <footer class="app-footer">
+      <div class="app-footer-inner">
+        <p class="muted small" data-i18n="legal.disclaimer_short">
+          Stonkarr is a personal research tool — not financial or investment advice. Use at your own risk.
+        </p>
+        <details class="footer-details">
+          <summary class="small" data-i18n="legal.privacy_summary">Privacy, Cookies &amp; Legal Notice (MIT License)</summary>
+          <div class="footer-details-body muted small">
+            <p data-i18n="legal.cookies_detail">
+              Strictly necessary storage only: Stonkarr sets one HttpOnly authentication cookie (stonkarr_session) and stores theme/language in browser localStorage. No tracking cookies, no analytics, no ads, and no third-party CDNs or remote fonts.
+            </p>
+            <p data-i18n="legal.data_detail">
+              Local-first privacy: API keys (/secrets/secrets.json), hashed sessions, and SQLite reports stay on your server. Share counts, monetary values, buy-in prices, and IBANs are never sent to external APIs or AI models, and imported Trade Republic CSVs are deleted immediately after parsing.
+            </p>
+            <p data-i18n="legal.providers_detail">
+              External providers: When you run live briefings, only public stock tickers, company names, and public news/price summaries are sent to the APIs you configure (e.g. Google Gemini, NVIDIA NIM, Alpaca, EODHD, Pushover). Licensed under the MIT License; see LICENSE, PRIVACY.md and SECURITY.md in the repository.
+            </p>
+          </div>
+        </details>
+      </div>
+    </footer>
   </div>
 
   <script src="/app.js"></script>
