@@ -23,12 +23,12 @@
 
 - **Flexible Multi-Provider AI (Google Gemini & NVIDIA NIM):**
   - Choose **Google Gemini** or **NVIDIA NIM** (or any OpenAI-compatible inference URL) independently as primary and fallback providers.
-  - **Dynamic model discovery** loads every model reachable with your API key automatically (so newly released models appear immediately), plus separate **Test Gemini / Test NVIDIA / Test Fallback** buttons.
+  - **Dynamic model discovery** lists compatible candidates from the provider's catalog. Check availability with **Test Gemini**, **Test NVIDIA** and **Test Fallback**.
   - **Parallel batching & reload-persistent live status:** Large portfolios are automatically split into parallel batches on NVIDIA NIM, runs execute asynchronously with a configurable timeout (default 20 min, 1–60 min), and a global live-run status banner survives page reloads across all tabs.
 - **2-Field Stock Management & Trade Republic CSV Watch Folder (`/import`):**
   - Add stocks manually with just **Symbol + Name** — exchange tickers, US-ADR mappings (saving EODHD quota), SEC CIK, and news queries resolve automatically.
   - Or drop your official Trade Republic transaction CSV into `/import` (or upload in the UI): Stonkarr imports held positions, disables sold positions, auto-enriches metadata, **discards all Euro amounts, share counts, buy-in prices, and IBANs**, and **deletes the CSV file immediately**.
-- **Immutable Forecast Journal:** Every briefing archives 5D and 20D directional calls upfront and automatically evaluates actual price performance after 5 and 20 trading days.
+- **Forecast Journal** stores a quote, action and two forecasts for each stock in each briefing. Filter by stock or model and open any briefing to compare the original call, actual move and simulated return.
 - **Action-First Pushover Alerts:** Buy/Sell signals appear right in the lock-screen headline with high priority and a clickable link (`/?run=<id>`) straight to the report. Pure *Hold* positions never create noisy headlines.
 - **Modern Dark/Light UI & Bilingual (EN / DE):** Obsidian glassmorphism design, responsive smartphone layout, live English/German switch, and consistent 24h `HH:MM DD-MM-YYYY` timestamps.
 - **Hardened & Privacy-First by Default:**
@@ -52,16 +52,18 @@ curl -fsSLO https://raw.githubusercontent.com/imoDDomi/stonkarr/main/docker-comp
 mkdir -p data secrets import
 sudo chown -R 99:100 data secrets import
 
-# 3. Generate your own first-run SETUP_SECRET (min. 16 random chars)
-#    Tip: Use any secret generator (e.g. https://generate-secret.vercel.app/32 or https://randomkeygen.com)
-#    or run:
-echo "SETUP_SECRET=$(openssl rand -hex 24)" > .env && chmod 600 .env
+# 3. Generate a first-run secret locally in this new directory
+(umask 077 && echo "SETUP_SECRET=$(openssl rand -hex 24)" > .env)
 
 # 4. Start Stonkarr
 docker compose up -d
 ```
 
-Now open **`http://<SERVER-IP>:8088`** in your browser:
+Compose publishes **`http://127.0.0.1:8088`** on the host by default. For LAN and VPN access, add `STONKARR_BIND_IP=192.168.1.50` to your local `.env` using the Docker host's actual private IPv4 address, then run `docker compose up -d`. Route VPN clients to that address. Use the same private URL on all devices and in **Settings & Push** for scheduled links.
+
+Restrict TCP 8088 to trusted LAN and VPN clients at the firewall. Keep the port closed to the internet over IPv4 and IPv6. The [server also checks the connecting address](SECURITY.md#private-network-access). A proxy or network address translation can hide the original address.
+
+On the first visit, complete these steps.
 1. Enter your **`SETUP_SECRET`** (if you left `SETUP_SECRET` blank, Stonkarr automatically generates a one-time fallback key in `secrets/setup_key.txt`) and create your admin username & password.
 2. Keep **Stay signed in (90 days)** checked — your session survives container restarts and updates.
 3. Open **Settings & Push** and add your free API keys (see [API Keys](#api-keys-bring-your-own-keys)).
@@ -76,7 +78,7 @@ docker compose pull && docker compose up -d
 
 ### Option 2: Unraid
 
-See the step-by-step Unraid guide in **[docs/unraid-setup.md](docs/unraid-setup.md)** (ready-to-use template [deploy/unraid-template.xml](deploy/unraid-template.xml) + automatic overnight updates via *CA Auto Update Applications*).
+Use the [Unraid template](deploy/unraid-template.xml) with bridge networking and port 8088. It needs no Compose variables. See the [LAN and VPN setup](docs/unraid-setup.md#access-from-your-lan-and-vpn) and [image update instructions](docs/unraid-setup.md#step-4-updating-an-existing-installation). Unraid keeps your local container configuration when updating the image.
 
 ---
 
@@ -111,7 +113,22 @@ Stonkarr ships with **zero embedded keys**. Configure your own free-tier keys in
 | **EODHD** | Recommended (EU / DE / global) | Daily closing prices for Xetra/EU/global stocks (20 free calls/day) | [eodhd.com](https://eodhd.com/) |
 | **Pushover** | Optional | Instant lock-screen Buy/Sell alerts with deep links | [pushover.net](https://pushover.net/) |
 
-Free built-in sources (no key required): **Frankfurter FX / ECB**, **SEC EDGAR**, **Google News RSS**, **GDELT**, and any public RSS/IR feeds you add.
+Free sources include Frankfurter FX / ECB, SEC EDGAR, Google News RSS, GDELT and public RSS/IR feeds. BBC Business, CNBC Business, SEC press releases and PR Newswire are added once on upgrade. Disable unwanted feeds in Settings. With Alpaca keys the app also requests ticker-specific news summaries. It prioritizes the last 24 hours, groups duplicates, caps corporate releases and distinguishes publication dates from discovery dates. Configure 3–12 items per stock. Existing limits are preserved.
+
+## Choosing an analysis model
+
+New installations start with [Gemini Helium](https://aistudio.google.com/docs/whats-new-gemini-helium) and Gemini Hydrogen as fallback. Both support structured responses. Existing model choices are preserved. In **Settings & Push**, save a Gemini API key, refresh the model list and test both selections. A catalog entry alone does not establish quota. Live tests use the API and can incur charges.
+
+An eligible Google AI Pro subscriber can [claim monthly Google Cloud credits in AI Studio](https://aistudio.google.com/docs/google-ai-plans) for a paid Gemini API key. Billing and prepaid balance requirements apply. [OpenAI API billing](https://help.openai.com/en/articles/9039756-managing-billing-for-chatgpt-and-the-api-platform) is separate from ChatGPT Plus. Never enter consumer account passwords or session cookies as API keys.
+
+## Reading the journal
+
+Each successful live briefing is one independent observation. The stored report contains the model's original market data. After inference, Stonkarr also requests the latest [Alpaca IEX trade](https://docs.alpaca.markets/us/reference/stocklatesttrades-1) or [delayed EODHD quote](https://eodhd.com/financial-apis/live-ohlcv-stocks-api) within the configured budget. A newer session's quote under 24 hours old is recorded with its provider timestamp. Otherwise the latest available daily close and date are shown. EODHD snapshots use up to one more unit per instrument per run. A missing reference stays unscored.
+
+* **Target date.** Stonkarr counts distinct daily bars after the briefing date (UTC) and uses the fifth and twentieth closes, even when catching up later. It keeps the original ticker and provider if you edit or remove a stock. Missing history leaves a forecast pending. If the provider adjusts historical bars, the journal retains the original quote and shows the adjusted basis used for the return. Alpaca uses split adjustment and EODHD uses its adjusted close.
+* **Accuracy.** Positive calls require a gain and negative calls require a loss. A flat return misses both. Neutral and unclear calls have no directional score. Demo runs and previously evaluated legacy rows are excluded from live statistics.
+* **100% simulation.** Buy, add and hold an existing position receive the full percentage move. Sell moves that share to cash earning 0%. Watching, waiting and unratable stocks have no allocation. For a briefing, the simulation divides a hypothetical budget equally among eligible signals and compares it with holding the same basket. Each horizon waits for all its eligible results. The journal averages complete briefings, including repeat calls. This is a gross, local-currency comparison without fees, spreads, taxes or FX conversion. Overlapping observations cannot be compounded into a portfolio return. Quotes may differ from actual fills.
+* **Review.** Open a briefing from its alert or the journal to inspect prices, sources and outcomes. An article is evidence for a stock's call. A briefing with several articles about that stock still counts as a single call per horizon. Unpriced research ideas are excluded. Compare models on similar stocks and dates, paying attention to sample size. Automatic checks run during live analyses and in the enabled schedule window. Use **Evaluate due forecasts now** for a manual refresh.
 
 ---
 

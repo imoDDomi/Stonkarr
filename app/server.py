@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import mimetypes
+import os
 import re
 import signal
 import sys
 import threading
 import time
-import traceback
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -21,7 +22,7 @@ from . import APP_NAME, __version__
 from .auth import AuthManager, RateLimitError
 from .config import APP_ENV, BUILD_SHA, DEMO_MODE, EXTERNAL_BASE_URL, IMPORT_DIR, STATIC_DIR
 from .evidence import assert_no_private_leak, build_demo_evidence_packet, build_live_evidence_packet
-from .http_utils import UnsafeUrlError, validate_public_url
+from .http_utils import UnsafeUrlError, validate_api_base, validate_public_url
 from .llm import (
     DEFAULT_GEMINI_MODELS,
     DEFAULT_NVIDIA_MODELS,
@@ -36,7 +37,7 @@ from .llm import (
     simulate_demo_analysis,
 )
 from .notifications import dispatch_report_notifications
-from .providers import calculate_eodhd_budget_projection, run_provider_health_checks
+from .providers import calculate_eodhd_budget_projection, capture_reference_quotes, run_provider_health_checks
 from .resolver import enrich_all_stocks, resolve_stock_metadata
 from .scheduler import DailyScheduler, evaluate_due_forecasts
 from .scoring import validate_and_score_report
@@ -59,7 +60,7 @@ class AppContext:
         start_scheduler: bool = True,
     ) -> None:
         self.db = db or AppDatabase()
-        self.secrets = secrets or SecretsStore()
+        self.secrets = SecretsStore(demo=True) if demo_mode else (secrets or SecretsStore())
         self.auth = auth or AuthManager(require_auth=not demo_mode)
         self.import_dir = import_dir
         self.demo_mode = demo_mode
@@ -176,7 +177,7 @@ class AppContext:
                     self._run_state["error"] = ""
             except Exception as exc:
                 err_txt = self.secrets.redact_text(str(exc))
-                print(f"[run] Async run failed: {err_txt}", flush=True)
+                print(f"[run] Async run failed: {type(exc).__name__}", flush=True)
                 with self._run_state_lock:
                     self._run_state["running"] = False
                     self._run_state["phase"] = ""
@@ -264,7 +265,12 @@ class AppContext:
                     f"[run] Collecting live market data & news (trigger={trigger_source}, primary={primary_provider}:{primary_model}, timeout={int(timeout_seconds)}s)...",
                     flush=True,
                 )
-                evidence_packet = build_live_evidence_packet(self.db, self.secrets)
+                histories: Dict[tuple, dict] = {}
+                evidence_packet = build_live_evidence_packet(self.db, self.secrets, histories=histories)
+                try:
+                    evaluate_due_forecasts(self.db, self.secrets, histories=histories)
+                except Exception as exc:
+                    self.scheduler.last_error = f"Forecast evaluation: {type(exc).__name__}"
                 print(
                     f"[run] Evidence collected in {int((time.monotonic() - t0) * 1000)} ms "
                     f"({len(evidence_packet.get('stocks', []))} stocks, "
@@ -329,7 +335,7 @@ class AppContext:
                     thinking_tokens=int(llm_res.get("thinking_tokens", 0)),
                     macro=evidence_packet.get("macro", {}),
                     evidence=evidence_packet,
-                    report={"error": llm_res.get("error", "Unbekannter KI-Fehler")},
+                    report={"error": self.secrets.redact_text(str(llm_res.get("error", "Unbekannter KI-Fehler")))},
                     raw_prompt_preview=str(llm_res.get("prompt_preview", "")),
                     trigger_source=trigger_source,
                     run_date_local=run_date_local,
@@ -339,6 +345,8 @@ class AppContext:
 
             self._set_run_phase("Bericht wird geprueft & gespeichert…")
             scored_report = validate_and_score_report(evidence_packet, llm_res["parsed"])
+            if mode == "live":
+                capture_reference_quotes(self.db, self.secrets, scored_report)
             saved = self.db.save_analysis_run(
                 mode=mode,
                 model_used=actual_model_used,
@@ -372,7 +380,7 @@ class AppContext:
                         base_url_override=base_url_override,
                     )
                 except Exception as exc:
-                    print(f"[notify] Dispatch failed: {self.secrets.redact_text(str(exc))}", flush=True)
+                    print(f"[notify] Dispatch failed: {type(exc).__name__}", flush=True)
             saved_run_id = saved.get("id")
             saved_notifs = notif_results
             saved["_notifications"] = notif_results
@@ -424,7 +432,13 @@ def make_handler(ctx: AppContext):
             return "Stonkarr"
 
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
-            print(f"[app] {self.address_string()} - {format % args}", flush=True)
+            # Keep request targets, query strings and header values out of logs.
+            pass
+
+        def _internal_error(self, exc: Exception) -> None:
+            # Exception messages can contain imported values or provider responses.
+            print(f"[app] {self.command} failed: {type(exc).__name__}", flush=True)
+            self._send_json({"error": "Internal server error."}, HTTPStatus.INTERNAL_SERVER_ERROR)
 
         def _is_https_request(self) -> bool:
             xfp = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
@@ -480,8 +494,11 @@ def make_handler(ctx: AppContext):
 
         def _read_json_body(self) -> Dict[str, Any]:
             length = int(self.headers.get("Content-Length", "0") or "0")
-            if length > 12 * 1024 * 1024:
-                raise ValueError("Anfrage zu gross (max. 12 MiB).")
+            limit = (12 * 1024 * 1024 if urlparse(self.path).path == "/api/v1/import/csv" else 128 * 1024)
+            if not 0 <= length <= limit or self.headers.get("Transfer-Encoding"):
+                raise ValueError("Invalid request length.")
+            if length and self.headers.get_content_type() != "application/json":
+                raise ValueError("Expected application/json.")
             raw = self.rfile.read(length) if length > 0 else b"{}"
             if not raw.strip():
                 return {}
@@ -491,8 +508,8 @@ def make_handler(ctx: AppContext):
             return parsed
 
         def _detect_request_base_url(self) -> str:
-            host = (self.headers.get("X-Forwarded-Host") or self.headers.get("Host") or "").split(",")[0].strip()
-            if not host or any(c.isspace() for c in host):
+            host = (self.headers.get("Host") or "").strip()
+            if not re.fullmatch(r"(?:[a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+\])(?::\d{1,5})?", host):
                 return ""
             proto = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
             if proto not in ("http", "https"):
@@ -571,17 +588,13 @@ def make_handler(ctx: AppContext):
             if path == "/api/v1/state":
                 settings = ctx.db.get_settings()
                 detected = self._detect_request_base_url()
-                if detected and detected != settings.get("detected_base_url", ""):
-                    try:
-                        settings = ctx.db.update_settings({"detected_base_url": detected})
-                    except Exception:
-                        pass
                 stocks = ctx.db.list_stocks()
+                forecasts = ctx.db.list_forecasts(limit=61)
                 eodhd_cap = int(settings.get("eodhd_daily_units_cap", 20))
                 effective_base_url = (
                     str(settings.get("external_base_url", "")).strip()
                     or EXTERNAL_BASE_URL
-                    or str(settings.get("detected_base_url", "")).strip()
+                    or detected
                 )
                 self._send_json(
                     {
@@ -602,7 +615,10 @@ def make_handler(ctx: AppContext):
                         "eodhd_projection": calculate_eodhd_budget_projection(stocks, daily_cap=eodhd_cap),
                         "scheduler": ctx.scheduler.status(),
                         "active_run": ctx.get_run_status(),
-                        "forecasts": ctx.db.list_forecasts(limit=60),
+                        "forecasts": forecasts[:60],
+                        "forecast_symbols": ctx.db.forecast_symbols(),
+                        "forecast_models": ctx.db.forecast_models(),
+                        "more": len(forecasts) > 60,
                         "forecast_stats": ctx.db.get_forecast_stats(),
                         "notifications": ctx.db.list_notifications(limit=25),
                         "backups": ctx.db.list_backups(),
@@ -612,6 +628,21 @@ def make_handler(ctx: AppContext):
                 )
                 return
 
+            if path == "/api/v1/forecasts":
+                qs = parse_qs(urlparse(self.path).query)
+                symbol = qs.get("symbol", [""])[0].strip().upper()
+                model = qs.get("model", [""])[0].strip()
+                before = qs.get("before", ["0"])[0]
+                if not re.fullmatch(r"[0-9]{1,18}", before) or len(symbol) > 64:
+                    self._send_json({"error": "Invalid journal filter."}, HTTPStatus.BAD_REQUEST)
+                    return
+                rows = ctx.db.list_forecasts(limit=61, before=int(before), symbol=symbol, model=model)
+                self._send_json({
+                    "forecasts": rows[:60], "more": len(rows) > 60,
+                    "forecast_stats": ctx.db.get_forecast_stats(symbol, model),
+                })
+                return
+
             if path == "/api/v1/llm/models":
                 qs = parse_qs(urlparse(self.path).query)
                 only_prov = (qs.get("provider", [""])[0] or "").strip().lower()
@@ -619,13 +650,10 @@ def make_handler(ctx: AppContext):
                 req_base_url = (qs.get("base_url", [""])[0] or "").strip().rstrip("/")
                 settings = ctx.db.get_settings()
                 cfg = resolve_llm_config(settings)
-                eff_nvidia_url = req_base_url or cfg["nvidia_base_url"]
-                if req_base_url:
-                    try:
-                        validate_public_url(eff_nvidia_url)
-                    except UnsafeUrlError as exc:
-                        self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
-                        return
+                eff_nvidia_url = cfg["nvidia_base_url"]
+                if req_base_url and req_base_url != eff_nvidia_url:
+                    self._send_json({"error": "Save the API base URL first."}, HTTPStatus.BAD_REQUEST)
+                    return
 
                 out_models: Dict[str, Any] = {}
                 if not only_prov or only_prov == "gemini":
@@ -751,6 +779,26 @@ def make_handler(ctx: AppContext):
 
                 if path == "/api/v1/settings":
                     body = dict(body)
+                    body.pop("detected_base_url", None)
+                    for key in ("scheduler_enabled", "notifications_enabled", "pushover_high_priority_on_action",
+                                "tr_import_enabled", "tr_import_include_funds", "tr_import_disable_sold"):
+                        if key in body and not isinstance(body[key], bool):
+                            raise ValueError(f"{key} must be a boolean.")
+                    for key, choices in (("gemini_thinking_level", ("LOW", "MEDIUM", "HIGH")),
+                                         ("notify_mode", ("daily_digest", "actionable_only")),
+                                         ("schedule_preset", ("europe_close", "us_close", "custom"))):
+                        if key in body and body[key] not in choices:
+                            raise ValueError(f"Invalid {key}.")
+                    if "schedule_time_hhmm" in body and not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", str(body["schedule_time_hhmm"])):
+                        raise ValueError("Invalid schedule time.")
+                    for key, low, high in (("max_evidence_per_stock", 3, 12), ("eodhd_daily_units_cap", 1, 100),
+                                           ("backup_retention_count", 1, 365), ("publish_missed_after_minutes", 1, 1440),
+                                           ("pushover_priority", -1, 1)):
+                        if key in body and (type(body[key]) is not int or not low <= body[key] <= high):
+                            raise ValueError(f"{key} must be an integer between {low} and {high}.")
+                    for key in ("llm_primary_model", "llm_fallback_model", "gemini_model", "gemini_fallback_model", "nvidia_model"):
+                        if key in body and (not isinstance(body[key], str) or not re.fullmatch(r"[A-Za-z0-9:._/@+-]{0,200}", body[key])):
+                            raise ValueError("Invalid model ID.")
                     if "ui_language" in body:
                         lang = str(body.get("ui_language", "en")).strip().lower()
                         if lang not in ("en", "de"):
@@ -773,8 +821,8 @@ def make_handler(ctx: AppContext):
                         body["llm_fallback_provider"] = fp
                     if "nvidia_base_url" in body:
                         n_url = str(body.get("nvidia_base_url", "")).strip().rstrip("/")
-                        if n_url:
-                            validate_public_url(n_url)
+                        if n_url and n_url != NVIDIA_DEFAULT_BASE_URL:
+                            validate_api_base(n_url)
                             body["nvidia_base_url"] = n_url
                         else:
                             body["nvidia_base_url"] = NVIDIA_DEFAULT_BASE_URL
@@ -867,9 +915,14 @@ def make_handler(ctx: AppContext):
                     model = str(body.get("model", "")).strip() or (
                         cfg["nvidia_model"] if provider == "nvidia" else cfg["gemini_model"]
                     )
+                    if not re.fullmatch(r"[A-Za-z0-9:._/@+-]{1,200}", model):
+                        raise ValueError("Invalid model ID.")
                     base_url = str(body.get("base_url", "")).strip().rstrip("/") or cfg["nvidia_base_url"]
                     if provider == "nvidia":
-                        validate_public_url(base_url)
+                        if base_url != cfg["nvidia_base_url"]:
+                            raise ValueError("Save the API base URL first.")
+                        if not ctx.demo_mode:
+                            validate_api_base(base_url)
 
                     check_name = "nvidia_api" if provider == "nvidia" else "gemini_api"
                     if ctx.demo_mode:
@@ -930,7 +983,7 @@ def make_handler(ctx: AppContext):
                             details={"provider": provider, "model": model},
                         )
                         print(
-                            f"[check] {saved_chk['provider']}: {saved_chk['status']} ({saved_chk['latency_ms']} ms) - {saved_chk['summary']}",
+                            f"[check] {saved_chk['provider']}: {saved_chk['status']} ({saved_chk['latency_ms']} ms)",
                             flush=True,
                         )
                     self._send_json(
@@ -992,7 +1045,12 @@ def make_handler(ctx: AppContext):
                     if ctx.demo_mode:
                         self._send_json({"evaluated_count": 0, "note": "Im Demo-Modus deaktiviert."})
                         return
-                    cnt = evaluate_due_forecasts(ctx.db, ctx.secrets)
+                    if not ctx.run_lock.acquire(blocking=False):
+                        raise RuntimeError("Analysis or evaluation already running.")
+                    try:
+                        cnt = evaluate_due_forecasts(ctx.db, ctx.secrets)
+                    finally:
+                        ctx.run_lock.release()
                     self._send_json({"evaluated_count": cnt, "forecast_stats": ctx.db.get_forecast_stats()})
                     return
 
@@ -1087,9 +1145,7 @@ def make_handler(ctx: AppContext):
             except RuntimeError as exc:
                 self._send_json({"error": str(exc)}, HTTPStatus.CONFLICT)
             except Exception as exc:
-                redacted_tb = ctx.secrets.redact_text(traceback.format_exc())
-                print(f"[app] ERROR on {self.command} {path}: {ctx.secrets.redact_text(str(exc))}\n{redacted_tb}", flush=True)
-                self._send_json({"error": f"Interner Fehler: {ctx.secrets.redact_text(str(exc))}"}, HTTPStatus.INTERNAL_SERVER_ERROR)
+                self._internal_error(exc)
 
         def do_PUT(self) -> None:  # noqa: N802
             path = urlparse(self.path).path
@@ -1131,9 +1187,7 @@ def make_handler(ctx: AppContext):
             except (ValueError, UnsafeUrlError) as exc:
                 self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
             except Exception as exc:
-                redacted_tb = ctx.secrets.redact_text(traceback.format_exc())
-                print(f"[app] ERROR on {self.command} {path}: {ctx.secrets.redact_text(str(exc))}\n{redacted_tb}", flush=True)
-                self._send_json({"error": f"Interner Fehler: {ctx.secrets.redact_text(str(exc))}"}, HTTPStatus.INTERNAL_SERVER_ERROR)
+                self._internal_error(exc)
 
         def do_DELETE(self) -> None:  # noqa: N802
             path = urlparse(self.path).path
@@ -1155,8 +1209,25 @@ def make_handler(ctx: AppContext):
     return AppRequestHandler
 
 
+# Accept loopback, private LANs and common VPN address ranges (including Tailscale).
+# Use an explicit list. ipaddress.is_private also includes special-purpose ranges.
+_WEB_CLIENT_NETWORKS = tuple(ipaddress.ip_network(cidr) for cidr in (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "fc00::/7",
+))
+
+
 class _ReusableThreadingHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
+
+    def verify_request(self, request, client_address: tuple) -> bool:
+        """Check the socket peer before starting any HTTP handler, including login and health."""
+        try:
+            peer = ipaddress.ip_address(client_address[0])
+        except ValueError:
+            return False
+        if isinstance(peer, ipaddress.IPv6Address) and peer.ipv4_mapped is not None:
+            peer = peer.ipv4_mapped
+        return peer.is_loopback or any(peer in network for network in _WEB_CLIENT_NETWORKS)
 
 
 def create_server(host: str = "127.0.0.1", port: int = 8080, ctx: Optional[AppContext] = None) -> Tuple[ThreadingHTTPServer, AppContext]:
@@ -1167,6 +1238,7 @@ def create_server(host: str = "127.0.0.1", port: int = 8080, ctx: Optional[AppCo
 
 
 def main() -> None:
+    os.umask(0o077)
     parser = argparse.ArgumentParser(description=f"{APP_NAME} v{__version__}")
     parser.add_argument("--host", default="0.0.0.0" if APP_ENV == "production" else "127.0.0.1")
     parser.add_argument("--port", type=int, default=8080)

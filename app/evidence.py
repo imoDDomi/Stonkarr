@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import datetime as dt
+import email.utils
 import hashlib
 import re
 import urllib.parse
-from typing import Any, Dict, List, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from .config import USER_AGENT
 from .providers import (
     fetch_alpaca_bars,
+    fetch_alpaca_news,
     fetch_ecb_fx,
     fetch_eodhd_eod,
     fetch_eu_ted_notices,
@@ -123,6 +126,59 @@ def _is_consumer_noise(item: Dict[str, Any]) -> bool:
     return any(kw in blob for kw in CONSUMER_NOISE_KEYWORDS)
 
 
+def recent_items(items: List[Dict[str, Any]], now: dt.datetime) -> List[Dict[str, Any]]:
+    """Keep publication time separate from discovery time. Never date a story by the fetch."""
+    selected = []
+    for item in items:
+        raw = str(item.get("published_at") or item.get("first_seen_at") or "").strip()
+        try:
+            if re.fullmatch(r"\d{8}T\d{6}Z", raw):
+                stamp = dt.datetime.strptime(raw, "%Y%m%dT%H%M%SZ")
+            elif re.match(r"^\d{4}-\d\d-\d\d", raw):
+                stamp = dt.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            else:
+                stamp = email.utils.parsedate_to_datetime(raw)
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=dt.timezone.utc)
+            hours = (now - stamp).total_seconds() / 3600
+        except (ValueError, TypeError, OverflowError):
+            hours = None
+        limit = 14 if item.get("source_type") == "sec_edgar" else 5
+        if hours is not None and (hours < 0 or hours > limit * 24):
+            continue
+        selected.append({**item, "age_hours": round(hours, 1) if hours is not None else None})
+    return selected
+
+
+def _priority(item: Dict[str, Any]) -> tuple:
+    hours = item.get("age_hours")
+    return (
+        bool(item.get("low_quality_seo")),
+        2 if hours is None else int(hours > 24),
+        bool(item.get("headline_only")), bool(item.get("likely_paywall")),
+        hours if hours is not None else 0,
+    )
+
+
+def _company_term(stock: Dict[str, Any]) -> str:
+    # Older watchlists default to the first word, which can be a common prefix.
+    name = stock["name"].strip()
+    query = str(stock.get("gdelt_query") or "").strip() or name.split()[0]
+    if query.strip(' "').casefold() in {"the", "deutsche", "bank", "first", "general", "united", "american", "china"}:
+        return re.sub(r"\s+(?:AG|SE|PLC|Inc|Corp|Ltd)\.?$", "", name, flags=re.I)
+    return query
+
+
+def _matches_company(item: Dict[str, Any], stock: Dict[str, Any]) -> bool:
+    query = _company_term(stock).strip(' "')
+    text = f"{item.get('title', '')} {item.get('snippet', '')}"
+    for term in (stock["name"], query):
+        if len(term) >= 3 and re.search(rf"(?<!\w){re.escape(term)}(?!\w)", text, re.I):
+            return True
+    symbol = stock["symbol"].upper()
+    return len(symbol) >= 3 and bool(re.search(rf"(?<!\w){re.escape(symbol)}(?!\w)", text))
+
+
 def select_balanced_macro(items: List[Dict[str, Any]], *, max_total: int = 10, max_per_source: int = 2) -> List[Dict[str, Any]]:
     by_source: Dict[str, List[Dict[str, Any]]] = {}
     source_order: List[str] = []
@@ -134,7 +190,8 @@ def select_balanced_macro(items: List[Dict[str, Any]], *, max_total: int = 10, m
         by_source[src].append(item)
 
     for src in source_order:
-        by_source[src].sort(key=lambda x: (1 if _is_consumer_noise(x) else 0, 1 if x.get("likely_paywall") else 0))
+        by_source[src].sort(key=lambda x: (_is_consumer_noise(x), _priority(x)))
+    source_order.sort(key=lambda src: _priority(by_source[src][0]))
 
     selected: List[Dict[str, Any]] = []
     for slot_idx in range(max_per_source):
@@ -159,15 +216,20 @@ def select_balanced_stock_evidence(
     ir_items = [x for x in items if x.get("source_type") == "company_ir"]
     ext_items = [x for x in items if x.get("source_type") not in ("sec_edgar", "company_ir")]
 
-    ext_prio = {"rss": 0, "eu_ted": 1, "google_news_rss": 2, "gdelt": 3}
-    ext_items.sort(
-        key=lambda x: (
-            ext_prio.get(str(x.get("source_type", "gdelt")), 5),
-            1 if x.get("low_quality_seo") else 0,
-            1 if x.get("likely_paywall") else 0,
-            1 if x.get("headline_only") else 0,
-        )
-    )
+    sec_items.sort(key=_priority)
+    ir_items.sort(key=_priority)
+    ext_items.sort(key=_priority)
+    # Prefer different publishers within a recency band.
+    seen: Set[tuple] = set()
+
+    def publisher_priority(item: Dict[str, Any]) -> tuple:
+        key = _priority(item)[:2]
+        publisher = (key, item.get("domain") or item.get("source_name"))
+        repeated = publisher in seen
+        seen.add(publisher)
+        return key, repeated
+
+    ext_items.sort(key=publisher_priority)
 
     selected: List[Dict[str, Any]] = []
     selected.extend(sec_items[:max_sec])
@@ -186,11 +248,11 @@ def select_balanced_stock_evidence(
     return selected[:max_total]
 
 
-def build_live_evidence_packet(db: AppDatabase, secrets: SecretsStore) -> Dict[str, Any]:
+def build_live_evidence_packet(db: AppDatabase, secrets: SecretsStore, *, histories: Optional[dict] = None) -> Dict[str, Any]:
     settings = db.get_settings()
     stocks = db.list_stocks(only_enabled=True)
     sources = db.list_sources(only_enabled=True)
-    max_per_stock = int(settings.get("max_evidence_per_stock", 5))
+    max_per_stock = max(3, min(12, int(settings.get("max_evidence_per_stock", 8))))
     sec_ua = str(settings.get("sec_user_agent") or USER_AGENT)
     eodhd_cap = int(settings.get("eodhd_daily_units_cap", 20))
 
@@ -221,10 +283,12 @@ def build_live_evidence_packet(db: AppDatabase, secrets: SecretsStore) -> Dict[s
     }
 
     for src in sources:
-        r = fetch_rss_feed(src["name"], src["url"], max_items=8)
+        r = fetch_rss_feed(src["name"], src["url"], max_items=40)
         source_health.append({"source": src["name"], "ok": bool(r.get("ok")), "items_count": len(r.get("items", [])), "error": r.get("error", "")})
         for item in r.get("items", []):
             item["category"] = src.get("category", "general")
+            if item["category"] == "company_ir":
+                item["source_type"] = "company_ir"
             raw_macro_news.append(item)
 
     ted = fetch_eu_ted_notices("defence", days_back=10, limit=3)
@@ -233,7 +297,11 @@ def build_live_evidence_packet(db: AppDatabase, secrets: SecretsStore) -> Dict[s
         item["category"] = "eu_procurement"
         raw_macro_news.append(item)
 
-    dedup_macro, macro_dups = deduplicate_items(raw_macro_news)
+    dedup_macro, macro_dups = deduplicate_items(recent_items(raw_macro_news, dt.datetime.now(dt.timezone.utc)))
+    matches = {st["symbol"]: [item for item in dedup_macro if _matches_company(item, st)] for st in stocks}
+    assigned_urls = {item["url"] for items in matches.values() for item in items}
+    macro_only = [item for item in dedup_macro
+                  if item["url"] not in assigned_urls and item.get("source_type") != "company_ir"]
 
     evidence_items: List[Dict[str, Any]] = []
     stock_packages: List[Dict[str, Any]] = []
@@ -250,7 +318,7 @@ def build_live_evidence_packet(db: AppDatabase, secrets: SecretsStore) -> Dict[s
         return entry
 
     macro_evidence_ids: List[str] = []
-    for item in select_balanced_macro(dedup_macro, max_total=10, max_per_source=2):
+    for item in select_balanced_macro(macro_only, max_total=10, max_per_source=2):
         assigned = _assign_id(item, "MACRO")
         macro_evidence_ids.append(assigned["evidence_id"])
 
@@ -259,14 +327,20 @@ def build_live_evidence_packet(db: AppDatabase, secrets: SecretsStore) -> Dict[s
 
     for st in stocks:
         sym = st["symbol"]
-        stock_raw_news: List[Dict[str, Any]] = []
+        stock_raw_news = matches[sym]
         stock_price: Dict[str, Any] = {"status": "missing", "reason": "Kein passender Kursanbieter konfiguriert."}
 
         if st.get("alpaca_symbol") and a_key and a_sec:
+            news = fetch_alpaca_news(st["alpaca_symbol"], a_key, a_sec)
+            db.record_usage("alpaca", units=1, requests=1)
+            source_health.append({"source": f"Alpaca News ({sym})", "ok": news["ok"],
+                                  "items_count": len(news["items"]), "error": news.get("error", "")})
+            stock_raw_news.extend(news["items"])
             p = fetch_alpaca_bars(st["alpaca_symbol"], a_key, a_sec, days=35)
             db.record_usage("alpaca", units=1, requests=1)
             if p.get("ok"):
-                stock_price = {"status": "ok", "provider": "alpaca_basic_sip", "feed": "sip (15+ Min verzoegert)", "currency": "USD", **p["metrics"]}
+                stock_price = {"status": "ok", "provider": "alpaca_basic_sip", "provider_symbol": st["alpaca_symbol"],
+                               "feed": "SIP (EOD)", "currency": "USD", **p["metrics"]}
             else:
                 stock_price = {"status": "error", "reason": p.get("error", "Alpaca Fehler")}
         elif st.get("eodhd_symbol") and e_key:
@@ -277,11 +351,15 @@ def build_live_evidence_packet(db: AppDatabase, secrets: SecretsStore) -> Dict[s
                     eodhd_used += u
                     db.record_usage("eodhd", units=u, requests=1)
                 if p.get("ok"):
-                    stock_price = {"status": "ok", "provider": "eodhd_free", "feed": "EOD (Tagesende)", "currency": st.get("currency", "EUR"), **p["metrics"]}
+                    stock_price = {"status": "ok", "provider": "eodhd_free", "provider_symbol": st["eodhd_symbol"],
+                                   "feed": "EOD (Tagesende)", "currency": st.get("currency", "EUR"), **p["metrics"]}
                 else:
                     stock_price = {"status": "error", "reason": p.get("error", "EODHD Fehler")}
             else:
                 stock_price = {"status": "budget_capped", "reason": f"EODHD Tageslimit ({eodhd_used}/{eodhd_cap}) erreicht (T13)."}
+
+        if histories is not None and stock_price["status"] == "ok":
+            histories[(stock_price["provider"], stock_price["provider_symbol"])] = p.get("daily_closes", {})
 
         if st.get("sec_cik"):
             sec = fetch_sec_filings(st["sec_cik"], st["name"], user_agent=sec_ua, limit=2, max_age_days=14)
@@ -296,7 +374,7 @@ def build_live_evidence_packet(db: AppDatabase, secrets: SecretsStore) -> Dict[s
                 tagged["source_type"] = "company_ir"
                 stock_raw_news.append(tagged)
 
-        news_term = str(st.get("gdelt_query") or st["name"].split()[0]).strip()
+        news_term = _company_term(st)
         if news_term:
             term_q = news_term if news_term.startswith('"') else (f'"{news_term}"' if " " in news_term else news_term)
             is_us = str(st.get("market", "")).upper() == "US"
@@ -311,7 +389,7 @@ def build_live_evidence_packet(db: AppDatabase, secrets: SecretsStore) -> Dict[s
             gn_total = 0
             gn_errors: List[str] = []
             for gq, glang, gcountry in gn_queries:
-                gn = fetch_google_news_rss(gq, lang=glang, country=gcountry, days=5, max_items=4)
+                gn = fetch_google_news_rss(gq, lang=glang, country=gcountry, days=5, max_items=12)
                 if gn.get("ok"):
                     gn_items = gn.get("items", [])
                     gn_total += len(gn_items)
@@ -327,18 +405,14 @@ def build_live_evidence_packet(db: AppDatabase, secrets: SecretsStore) -> Dict[s
                 }
             )
 
-        q_clean = str(st.get("gdelt_query") or "").replace('"', "").strip().lower()
-        keywords = {kw for kw in (sym.lower(), st["name"].split()[0].lower(), q_clean) if len(kw) >= 3}
-        for m_item in dedup_macro:
-            blob = f"{m_item.get('title', '')} {m_item.get('snippet', '')}".lower()
-            if any(kw in blob for kw in keywords):
-                stock_raw_news.append(m_item)
-
-        ext_so_far = [x for x in stock_raw_news if x.get("source_type") not in ("sec_edgar", "company_ir")]
-        if len(ext_so_far) < 2:
-            gd = fetch_gdelt_news(news_term or st["name"].split()[0], timespan="5d", max_records=5, filter_de_en=True)
+        stock_raw_news = recent_items(stock_raw_news, dt.datetime.now(dt.timezone.utc))
+        fresh_publishers = {x.get("domain") or x.get("source_name") for x in stock_raw_news
+                            if x.get("source_type") not in ("sec_edgar", "company_ir")
+                            and not x.get("low_quality_seo") and x["age_hours"] is not None and x["age_hours"] <= 24}
+        if len(fresh_publishers) < 2:
+            gd = fetch_gdelt_news(news_term or st["name"].split()[0], timespan="1d", max_records=5, filter_de_en=True)
             source_health.append({"source": f"GDELT Fallback ({sym})", "ok": bool(gd.get("ok")), "items_count": len(gd.get("items", [])), "error": gd.get("error", "")})
-            stock_raw_news.extend(gd.get("items", []))
+            stock_raw_news.extend(recent_items(gd.get("items", []), dt.datetime.now(dt.timezone.utc)))
 
         dedup_stock, s_dups = deduplicate_items(stock_raw_news)
         total_dups += s_dups

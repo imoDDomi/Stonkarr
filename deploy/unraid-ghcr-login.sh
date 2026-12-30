@@ -4,14 +4,15 @@
 # Haelt den privaten GHCR-Login nach jedem NAS-Neustart aktiv (da /root/.docker/config.json im RAM liegt).
 #
 # Einmalig im Unraid-Terminal vorbereiten:
-#   mkdir -p /mnt/user/appdata/stonkarr/secrets
-#   printf '%s' 'DEIN_GITHUB_CLASSIC_PAT_MIT_READ_PACKAGES' > /mnt/user/appdata/stonkarr/secrets/ghcr.pat
-#   chmod 600 /mnt/user/appdata/stonkarr/secrets/ghcr.pat
+#   install -d -m 700 /mnt/cache/appdata/stonkarr-registry
+#   read -rs -p "GHCR token (read:packages): " GHCR_TOKEN
+#   (umask 077 && printf '%s' "$GHCR_TOKEN" > /mnt/cache/appdata/stonkarr-registry/ghcr.pat)
+#   unset GHCR_TOKEN
 
 set -euo pipefail
 
 GITHUB_USER="DEIN-GITHUB-NAME"
-PAT_FILE="/mnt/user/appdata/stonkarr/secrets/ghcr.pat"
+PAT_FILE="/mnt/cache/appdata/stonkarr-registry/ghcr.pat"
 
 if [ ! -f "$PAT_FILE" ]; then
   echo "[stonkarr] PAT-Datei fehlt: $PAT_FILE" >&2

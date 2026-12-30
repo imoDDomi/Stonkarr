@@ -25,8 +25,9 @@ Stonkarr uses **only strictly necessary technical storage** and zero tracking:
 The following data **never leaves your self-hosted container**:
 - Your admin username and PBKDF2-HMAC-SHA256 password hash (`/secrets/auth.json`, `0600`)
 - Your SHA-256-hashed active sessions (`/secrets/sessions.json`, `0600`)
-- Your configured API keys and Pushover tokens (`/secrets/secrets.json`, `0600`) — never returned in plaintext to the browser or committed to Git
+- The stored copy of your API keys and Pushover tokens (`/secrets/secrets.json`, `0600` on Unix). Requests authenticate directly to the configured provider using the relevant credential. The browser only receives masked status.
 - Your local SQLite database (`/data/app.sqlite`) and automatic online backups (`/data/backups/`)
+- Journal reference quotes, publication times, model names, outcomes and hypothetical percentage returns. These use public market prices and equal weighting. They contain no personal transaction prices or position sizes.
 - **Private portfolio amounts:** Share counts, monetary values, buy-in prices, account numbers, and IBANs are **never stored** and **never transmitted** to any external API, AI model, or push notification.
 - **Trade Republic CSV imports (`/import` or Web upload):** Parsed solely in memory to extract held/sold stock symbols and ISINs. All Euro amounts, share counts, prices, and account details are discarded immediately, and any CSV file placed in `/import` is **deleted immediately** after processing (even if parsing fails).
 
@@ -40,10 +41,12 @@ Stonkarr includes **no built-in keys** and makes **zero external requests** in `
 | -------- | ------------- | --------- | ------- |
 | **Google Gemini API** (`generativelanguage.googleapis.com`) | Optional API key | Public stock tickers, company names, public price metrics, public news snippets, structured prompt | Generate daily 5D/20D equity analysis |
 | **NVIDIA NIM / OpenAI-compatible API** (`integrate.api.nvidia.com` or custom URL) | Optional API key | Same public stock/news evidence packet as above | Generate daily 5D/20D equity analysis |
-| **Alpaca Market Data** (`data.alpaca.markets`) | Optional API key | Public US / US-ADR ticker symbols | Fetch daily OHLCV closing prices |
-| **EODHD** (`eodhd.com`) | Optional API key | Public non-US ticker symbols (e.g. `.XETRA`) / ticker search | Fetch daily closing prices & resolve tickers |
+| **Alpaca Market Data** (`data.alpaca.markets`) | Optional API key | Public US / US-ADR ticker symbols | Daily closing prices, latest eligible IEX trades and company news summaries |
+| **EODHD** (`eodhd.com`) | Optional API key | Public ticker symbols (e.g. `.XETRA`) / ticker search | Daily closing prices, delayed quotes and ticker resolution |
 | **Pushover** (`api.pushover.net`) | Optional App Token + User Key | Short action headline (e.g. Buy/Sell ticker symbols) & clickable link to your Web UI — **zero monetary amounts or share counts** | Deliver push notifications to your device |
-| **Public Free Sources** (Frankfurter FX, ECB, SEC EDGAR, Google News RSS, GDELT, public RSS/IR feeds) | Built-in / User RSS URLs | Public ticker symbols, company names, standard `User-Agent` | Fetch FX rates, SEC filings, and public news |
+| **Public Free Sources** (Frankfurter FX, ECB, SEC EDGAR, Google News RSS, GDELT, EU TED, BBC, CNBC, SEC press releases, PR Newswire and RSS/IR feeds) | Built-in / User RSS URLs | Public ticker symbols or company queries where needed, configured user agent | Fetch FX rates, filings, notices and public news |
+
+The model receives the public instruments selected for analysis and a holding/watchlist flag. Providers can infer interests from these requests. To evaluate outstanding calls, the original public ticker may still be requested after removal from the stock list. Daily price series used for evaluation and simulated returns stay out of the model prompt.
 
 ### Operator Responsibility (Self-Hosting & Multi-User / Friends)
 - Whoever runs the Stonkarr container is the **data controller** for their own instance.

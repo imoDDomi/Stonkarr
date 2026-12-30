@@ -157,8 +157,9 @@ class TestSecurityAndSSRF(unittest.TestCase):
                     "telegram_bot_token": "SHOULD_BE_IGNORED",
                 }
             )
-            mode = os.stat(sp).st_mode & 0o777
-            self.assertEqual(mode, 0o600)
+            if os.name == "posix":  # Windows uses directory ACLs instead of Unix permission bits.
+                self.assertEqual(os.stat(sp).st_mode & 0o777, 0o600)
+            self.assertEqual(list(sp.parent.glob("*.tmp")), [])
             summary = store.status_summary()
             self.assertTrue(summary["gemini_api_key"]["configured"])
             self.assertTrue(summary["pushover_api_token"]["configured"])
@@ -769,7 +770,9 @@ class TestPersistenceAuthSchedulerNotifications(unittest.TestCase):
             self.assertIn("Max-Age=7776000", hdr_remember)
             sessions_file = root / "sessions.json"
             self.assertTrue(sessions_file.exists())
-            self.assertEqual(os.stat(sessions_file).st_mode & 0o777, 0o600)
+            if os.name == "posix":
+                self.assertEqual(os.stat(sessions_file).st_mode & 0o777, 0o600)
+            self.assertEqual(list(root.glob("*.tmp")), [])
             self.assertNotIn(sid, sessions_file.read_text(encoding="utf-8"))
 
             cookie = f"stonkarr_session={sid}"
@@ -1224,6 +1227,9 @@ class TestHTTPServerEndToEnd(unittest.TestCase):
                 with self.assertRaises(urllib.error.HTTPError) as err_ctx:
                     urllib.request.urlopen(f"{base}/api/v1/state", timeout=3)
                 self.assertEqual(err_ctx.exception.code, 401)
+                with self.assertRaises(urllib.error.HTTPError) as journal_error:
+                    urllib.request.urlopen(f"{base}/api/v1/forecasts", timeout=3)
+                self.assertEqual(journal_error.exception.code, 401)
 
                 # 3. Einmal-Setup mit Setup-Key & Remember-Me
                 setup_key = (root / "setup_key.txt").read_text(encoding="utf-8").strip()
@@ -1438,7 +1444,7 @@ class TestHTTPServerEndToEnd(unittest.TestCase):
                     res["model_used"] = kwargs.get("primary_model", "gemini-3.8-flash")
                     return res
 
-                with mock.patch("app.server.build_live_evidence_packet", side_effect=lambda d, s: build_demo_evidence_packet(d)), \
+                with mock.patch("app.server.build_live_evidence_packet", side_effect=lambda d, s, **kw: build_demo_evidence_packet(d)), \
                      mock.patch("app.server.analyze_with_llm", side_effect=fake_live_llm), \
                      mock.patch("app.notifications.send_pushover", side_effect=fake_push):
                     req_live = urllib.request.Request(
@@ -1458,6 +1464,19 @@ class TestHTTPServerEndToEnd(unittest.TestCase):
                             f"http://192.168.178.50:8088/?run={live_id}",
                         )
                 self.assertEqual(len(pushed), 2)
+
+                live_run = live_res["run"]
+                symbol = live_run["report"]["stocks"][0]["symbol"]
+                filtered = urllib.parse.urlencode({"model": live_run["model_used"], "symbol": symbol})
+                req = urllib.request.Request(f"{base}/api/v1/forecasts?{filtered}", headers=auth_headers)
+                with urllib.request.urlopen(req, timeout=5) as r:
+                    page = json.load(r)
+                    self.assertEqual(len(page["forecasts"]), 2)
+                    self.assertFalse(page["more"])
+                    self.assertEqual(page["forecast_stats"]["h5d"]["total_live_forecasts"], 1)
+                    self.assertEqual({f["run_id"] for f in page["forecasts"]}, {live_id})
+                    self.assertEqual({f["symbol"] for f in page["forecasts"]}, {symbol})
+                self.assertEqual(len(live_run["forecasts"]), len(live_run["report"]["stocks"]) * 2)
 
                 # 7c. Asynchroner Lauf (202 Accepted + Status-Polling ohne Browser-Timeout)
                 req_async = urllib.request.Request(

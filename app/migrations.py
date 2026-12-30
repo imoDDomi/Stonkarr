@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 import sqlite3
 from pathlib import Path
 from typing import Callable, List, Tuple
 
-from .config import BACKUPS_DIR, LEGACY_SPIKE_DB_PATH
+from .config import ADDITIONAL_SOURCES, BACKUPS_DIR, LEGACY_SPIKE_DB_PATH
+from .forecasts import exposure
 
 
 def create_online_backup(db_path: Path, backups_dir: Path = BACKUPS_DIR, *, tag: str = "manual", keep: int = 14) -> Path:
@@ -199,9 +201,72 @@ def _migration_v2_import_history(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migration_v3_forecast_basis(conn: sqlite3.Connection) -> None:
+    conn.execute("BEGIN")
+    for column in (
+        "reference_provider TEXT NOT NULL DEFAULT ''",
+        "reference_symbol TEXT NOT NULL DEFAULT ''",
+        "quote_at TEXT NOT NULL DEFAULT ''",
+        "quote_feed TEXT NOT NULL DEFAULT ''",
+        "anchor_date TEXT NOT NULL DEFAULT ''",
+        "anchor_close REAL",
+        "exposure_pct INTEGER CHECK (exposure_pct IN (0, 100))",
+        "adjusted_reference_price REAL",
+        "strategy_return_pct REAL",
+        "legacy_outcome INTEGER NOT NULL DEFAULT 0",
+    ):
+        conn.execute(f"ALTER TABLE forecasts ADD COLUMN {column}")
+    conn.execute("CREATE INDEX forecasts_run ON forecasts(run_id, symbol)")
+    conn.execute("CREATE INDEX forecasts_open ON forecasts(reference_date) WHERE evaluated_at = ''")
+    # Keep the original fallback reason in the report, but group forecasts by
+    # the model that answered, regardless of which primary model failed.
+    conn.execute("""
+        CREATE VIEW forecast_runs AS
+        SELECT id, mode, status, model_used,
+               CASE WHEN instr(model_used, ' (Fallback via ') > 0
+                    THEN substr(model_used, 1, instr(model_used, ' (Fallback via ') - 1)
+                    ELSE model_used END AS model_id
+        FROM analysis_runs
+    """)
+    # Older outcomes used the latest available bar. Preserve those values but
+    # keep them out of the new session-specific statistics.
+    conn.execute("UPDATE forecasts SET legacy_outcome = 1 WHERE evaluated_at <> ''")
+    stocks = {sym: (a, e, cur) for sym, a, e, cur in conn.execute(
+        "SELECT symbol, alpaca_symbol, eodhd_symbol, currency FROM stocks"
+    )}
+    for run_id, raw in conn.execute("SELECT id, report_json FROM analysis_runs WHERE status = 'ok'"):
+        try:
+            report = json.loads(raw)
+        except ValueError:
+            continue
+        for stock in report.get("stocks") or []:
+            sym = stock.get("symbol", "")
+            price = stock.get("price_data") or {}
+            provider = price.get("provider", "")
+            a, e, cur = stocks.get(sym, ("", "", ""))
+            ticker = ""
+            if provider == "alpaca_basic_sip" and price.get("currency") == "USD":
+                ticker = a
+            elif provider == "eodhd_free" and price.get("currency") == cur:
+                ticker = e
+            conn.execute(
+                "UPDATE forecasts SET reference_provider=?, reference_symbol=?, exposure_pct=? "
+                "WHERE run_id=? AND symbol=?",
+                (provider, ticker or "", exposure(stock), run_id, sym),
+            )
+
+    if conn.execute("SELECT 1 FROM news_sources LIMIT 1").fetchone():
+        conn.executemany(
+            "INSERT OR IGNORE INTO news_sources(name, adapter_type, url, language, category, enabled, created_at) "
+            "VALUES (:name, :adapter_type, :url, :language, :category, :enabled, CURRENT_TIMESTAMP)",
+            ADDITIONAL_SOURCES,
+        )
+
+
 MIGRATIONS: List[Tuple[int, Callable[[sqlite3.Connection], None]]] = [
     (1, _migration_v1_initial),
     (2, _migration_v2_import_history),
+    (3, _migration_v3_forecast_basis),
 ]
 
 

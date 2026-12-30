@@ -28,7 +28,7 @@ The following services are not distributed with this repository; self-hosters op
 - Docker / Unraid OS
 - Google Gemini API (`generativelanguage.googleapis.com`)
 - NVIDIA NIM API (`integrate.api.nvidia.com`) and optional user-configured OpenAI-compatible inference endpoints
-- Alpaca Market Data API (`data.alpaca.markets`)
+- Alpaca Market Data and News APIs (`data.alpaca.markets`)
 - EODHD API (`eodhd.com`)
-- Frankfurter FX API (`api.frankfurter.dev`), European Central Bank (`ecb.europa.eu`), SEC EDGAR (`data.sec.gov`, `www.sec.gov`), EU TED (`api.ted.europa.eu`), Google News RSS (`news.google.com`), GDELT (`api.gdeltproject.org`), public media/IR RSS feeds
+- Frankfurter FX API (`api.frankfurter.dev`), European Central Bank (`ecb.europa.eu`), SEC EDGAR (`data.sec.gov`, `www.sec.gov`), EU TED (`api.ted.europa.eu`), Google News RSS (`news.google.com`), GDELT (`api.gdeltproject.org`), public media/IR RSS feeds including BBC Business, CNBC Business, SEC press releases and PR Newswire
 - Optional push delivery: Pushover API (`api.pushover.net`)

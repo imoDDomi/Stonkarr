@@ -11,8 +11,10 @@ import time
 import urllib.parse
 import xml.etree.ElementTree as ET
 from typing import Any, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .config import CLICKBAIT_TITLE_PATTERNS, LOW_QUALITY_SEO_DOMAINS, PAYWALL_DOMAINS, USER_AGENT
+from .forecasts import valid_close
 from .http_utils import HttpResponse, UnsafeUrlError, fetch_url
 from .secrets_store import SecretsStore
 from .storage import AppDatabase, utc_now_iso
@@ -302,6 +304,43 @@ def fetch_google_news_rss(
 # 3. SEC EDGAR, GDELT (Fallback), EU TED
 # ---------------------------------------------------------------------------
 
+def fetch_alpaca_news(symbol: str, api_key: str, api_secret: str) -> Dict[str, Any]:
+    """Request only headlines and summaries for the same public US ticker as the bars."""
+    since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=48)
+    params = urllib.parse.urlencode({
+        "symbols": symbol, "start": since.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "limit": 12, "sort": "desc", "include_content": "false",
+    })
+    try:
+        resp = fetch_url(
+            f"https://data.alpaca.markets/v1beta1/news?{params}",
+            headers={"APCA-API-KEY-ID": api_key, "APCA-API-SECRET-KEY": api_secret},
+        )
+        if resp.status != 200:
+            return {"ok": False, "error": f"HTTP {resp.status}", "items": []}
+        items = []
+        for article in resp.json().get("news") or []:
+            if symbol.upper() not in (article.get("symbols") or []):
+                continue
+            title = _clean_html_snippet(article.get("headline"), 260)
+            url = str(article.get("url") or "")
+            if not title or is_clickbait_title(title) or not url.startswith(("https://", "http://")):
+                continue
+            summary = _clean_html_snippet(article.get("summary"))
+            publisher = _clean_html_snippet(article.get("source"), 64)
+            items.append({
+                "source_name": f"Alpaca · {publisher}" if publisher else "Alpaca News",
+                "source_type": "alpaca_news", "title": title, "snippet": summary,
+                "url": url, "domain": extract_domain(url),
+                "published_at": article.get("created_at") or "", "retrieved_at": utc_now_iso(),
+                "headline_only": len(summary) < 35, "likely_paywall": is_likely_paywall(url),
+                "low_quality_seo": is_low_quality_seo_domain(url),
+            })
+        return {"ok": True, "items": items}
+    except Exception as exc:
+        return {"ok": False, "error": type(exc).__name__, "items": []}
+
+
 def fetch_sec_filings(
     cik: str,
     company_name: str,
@@ -352,7 +391,7 @@ def fetch_sec_filings(
                     "published_at": filing_date,
                     "retrieved_at": retrieved_at,
                     "snippet": f"Offizielle US-Pflichtmeldung Form {form} eingereicht am {filing_date} (Accession {acc_raw}).",
-                    "headline_only": False,
+                    "headline_only": True,  # Filing metadata, not the contents of the filing.
                     "likely_paywall": False,
                     "low_quality_seo": False,
                 }
@@ -493,7 +532,7 @@ def compute_price_metrics(closes: List[float], dates: List[str]) -> Dict[str, An
         return {}
     latest = closes[-1]
     out: Dict[str, Any] = {
-        "latest_close": round(latest, 4),
+        "latest_close": latest,
         "latest_date": dates[-1] if dates else "",
         "bars_count": len(closes),
     }
@@ -515,6 +554,40 @@ def compute_price_metrics(closes: List[float], dates: List[str]) -> Dict[str, An
     return out
 
 
+def _daily_prices(rows: List[Dict[str, Any]], *, alpaca: bool = False) -> Dict[str, Any]:
+    """Keep dates paired with closes. Do not silently skip a corrupt session."""
+    now = dt.datetime.now(dt.timezone.utc)
+    last = now.date()
+    if alpaca:
+        try:
+            ny = now.astimezone(ZoneInfo("America/New_York"))
+        except ZoneInfoNotFoundError:
+            ny = now.astimezone(dt.timezone(dt.timedelta(hours=-5)))
+        # A current SIP daily bar can still be moving before the delayed close.
+        last = ny.date() if ny.time() >= dt.time(16, 16) else ny.date() - dt.timedelta(days=1)
+
+    daily: Dict[str, float] = {}
+    for row in rows:
+        date = dt.date.fromisoformat(str(row["t" if alpaca else "date"])[:10])
+        if date > last:
+            continue
+        value = row.get("c" if alpaca else "adjusted_close")
+        if value is None and not alpaca:
+            value = row.get("close")
+        price = float(value)
+        day = date.isoformat()
+        if not valid_close(price) or (day in daily and daily[day] != price):
+            raise ValueError("Invalid daily close")
+        daily[day] = price
+    dates = sorted(daily)
+    return {
+        "ok": bool(daily),
+        "daily_closes": daily,
+        "metrics": compute_price_metrics([daily[d] for d in dates], dates),
+        "error": "" if daily else "No completed trading sessions.",
+    }
+
+
 def fetch_alpaca_bars(symbol: str, api_key: str, api_secret: str, days: int = 45) -> Dict[str, Any]:
     if not api_key or not api_secret:
         return {"ok": False, "skipped": True, "error": "Alpaca-Schluessel nicht hinterlegt.", "latency_ms": 0}
@@ -527,7 +600,7 @@ def fetch_alpaca_bars(symbol: str, api_key: str, api_secret: str, days: int = 45
             "adjustment": "split",
             "start": start_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "end": end_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "limit": "60",
+            "limit": "10000",
         }
     )
     url = f"https://data.alpaca.markets/v2/stocks/{urllib.parse.quote(symbol)}/bars?{params}"
@@ -535,19 +608,17 @@ def fetch_alpaca_bars(symbol: str, api_key: str, api_secret: str, days: int = 45
     try:
         resp = fetch_url(url, headers=headers, timeout=12.0)
         if resp.status != 200:
-            return {"ok": False, "error": f"HTTP {resp.status}: {resp.text()[:140]}", "latency_ms": resp.elapsed_ms}
-        bars = resp.json().get("bars") or []
-        closes = [float(b["c"]) for b in bars if "c" in b]
-        dates = [str(b.get("t", ""))[:10] for b in bars]
+            return {"ok": False, "error": f"HTTP {resp.status}", "latency_ms": resp.elapsed_ms}
+        data = resp.json()
+        if data.get("next_page_token"):
+            return {"ok": False, "error": "Incomplete bar history.", "latency_ms": resp.elapsed_ms}
         return {
-            "ok": bool(closes),
+            **_daily_prices(data.get("bars") or [], alpaca=True),
             "provider": "alpaca_basic_sip",
             "feed": "sip (15+ Min verzoegert)",
             "symbol": symbol,
             "currency": "USD",
             "latency_ms": resp.elapsed_ms,
-            "metrics": compute_price_metrics(closes, dates),
-            "error": "" if closes else "Keine Balken erhalten.",
         }
     except Exception as exc:
         return {"ok": False, "error": str(exc), "latency_ms": 0}
@@ -574,21 +645,18 @@ def fetch_eodhd_eod(symbol: str, api_key: str, days: int = 45) -> Dict[str, Any]
     try:
         resp = fetch_url(url, timeout=12.0)
         if resp.status != 200:
-            return {"ok": False, "error": f"HTTP {resp.status}: {resp.text()[:140]}", "latency_ms": resp.elapsed_ms, "units_used": 1}
+            return {"ok": False, "error": f"HTTP {resp.status}", "latency_ms": resp.elapsed_ms, "units_used": 1}
         rows = resp.json()
         if not isinstance(rows, list) or not rows:
             return {"ok": False, "error": "Leere Antwort von EODHD.", "latency_ms": resp.elapsed_ms, "units_used": 1}
-        closes = [float(r.get("adjusted_close", r.get("close", 0.0))) for r in rows if r.get("close") is not None]
-        dates = [str(r.get("date", "")) for r in rows]
         result = {
-            "ok": bool(closes),
+            **_daily_prices(rows),
             "provider": "eodhd_free",
             "feed": "EOD (Tagesende)",
             "symbol": symbol,
             "latency_ms": resp.elapsed_ms,
             "units_used": 1,
             "cached": False,
-            "metrics": compute_price_metrics(closes, dates),
         }
         if result["ok"] and sym_key:
             with _EODHD_CACHE_LOCK:
@@ -601,7 +669,72 @@ def fetch_eodhd_eod(symbol: str, api_key: str, days: int = 45) -> Dict[str, Any]
                 }
         return result
     except Exception as exc:
-        return {"ok": False, "error": str(exc), "latency_ms": 0, "units_used": 0}
+        return {"ok": False, "error": type(exc).__name__, "latency_ms": 0, "units_used": 1}
+
+
+def _quote(price: Any, timestamp: dt.datetime, feed: str) -> Dict[str, Any]:
+    now = dt.datetime.now(dt.timezone.utc)
+    if not valid_close(price) or not dt.timedelta(0) <= now - timestamp < dt.timedelta(days=1):
+        return {}
+    return {"price": price, "feed": feed,
+            "at": timestamp.astimezone(dt.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")}
+
+
+def capture_reference_quotes(db: AppDatabase, secrets: SecretsStore, report: Dict[str, Any]) -> None:
+    """Take a fresh snapshot after inference. Keep the model's original input separate."""
+    stocks = report["stocks"]
+    a_key, a_sec = secrets.get("alpaca_api_key"), secrets.get("alpaca_api_secret")
+    e_key = secrets.get("eodhd_api_key")
+    remaining = (int(db.get_settings()["eodhd_daily_units_cap"])
+                 - db.get_today_usage().get("eodhd", {}).get("units_used", 0))
+    quotes: Dict[tuple, dict] = {}
+    for stock in stocks:
+        p = stock.get("price_data") or {}
+        symbol = p.get("provider_symbol")
+        key = (p.get("provider"), symbol)
+        if p.get("status") != "ok" or not symbol or key in quotes:
+            continue
+        quotes[key] = {}
+        if key[0] == "eodhd_free" and remaining > 0 and e_key:
+            remaining -= 1
+            db.record_usage("eodhd", units=1)
+            params = urllib.parse.urlencode({"api_token": e_key, "fmt": "json"})
+            ticker = urllib.parse.quote(symbol, safe="")
+            try:
+                resp = fetch_url(f"https://eodhd.com/api/real-time/{ticker}?{params}", timeout=5.0)
+                if resp.status == 200:
+                    data = resp.json()
+                    if data.get("code", "").upper() == symbol.upper():
+                        stamp = dt.datetime.fromtimestamp(int(data["timestamp"]), dt.timezone.utc)
+                        quotes[key] = _quote(float(data["close"]), stamp, "EODHD · delayed")
+            except Exception:
+                # Provider outages or plan restrictions must not suppress a report.
+                continue
+
+    us = [sym for provider, sym in quotes if provider == "alpaca_basic_sip"]
+    if a_key and a_sec:
+        for i in range(0, len(us), 50):
+            batch = us[i:i + 50]
+            params = urllib.parse.urlencode({"symbols": ",".join(batch), "feed": "iex"})
+            db.record_usage("alpaca", units=1)
+            try:
+                response = fetch_url(f"https://data.alpaca.markets/v2/stocks/trades/latest?{params}",
+                                     headers={"APCA-API-KEY-ID": a_key, "APCA-API-SECRET-KEY": a_sec}, timeout=5.0)
+                trades = response.json().get("trades", {}) if response.status == 200 else {}
+            except Exception:
+                continue
+            for ticker in batch:
+                try:
+                    trade = trades[ticker]
+                    stamp = dt.datetime.fromisoformat(trade["t"][:19] + "+00:00")
+                    quotes[("alpaca_basic_sip", ticker)] = _quote(trade["p"], stamp, "Alpaca IEX")
+                except (KeyError, ValueError, TypeError):
+                    continue
+    for stock in stocks:
+        p = stock.get("price_data") or {}
+        quote = quotes.get((p.get("provider"), p.get("provider_symbol")))
+        if quote and quote["at"][:10] > p.get("latest_date", ""):
+            stock["reference_quote"] = quote
 
 
 def calculate_eodhd_budget_projection(stocks: List[Dict[str, Any]], daily_cap: int = 20) -> Dict[str, Any]:
@@ -734,7 +867,7 @@ def run_provider_health_checks(
                 provider="alpaca_basic", category="market_data", status=status, mode="live",
                 latency_ms=int(alp.get("latency_ms", 0)), units_used=units,
                 summary=summary,
-                details=alp,
+                details={k: v for k, v in alp.items() if k != "daily_closes"},
             )
         results.append(res)
 
@@ -840,5 +973,5 @@ def run_provider_health_checks(
         results.append(res)
 
     for r in results:
-        print(f"[check] {r['provider']}: {r['status']} ({r['latency_ms']} ms) - {r['summary']}", flush=True)
+        print(f"[check] {r['provider']}: {r['status']} ({r['latency_ms']} ms)", flush=True)
     return results

@@ -410,6 +410,8 @@ def scan_import_directory(
     for csv_path in candidates:
         res: Dict[str, Any]
         try:
+            if csv_path.is_symlink():
+                raise ValueError("CSV symlinks are not supported.")
             size = csv_path.stat().st_size
             if size > MAX_CSV_BYTES:
                 raise ValueError(f"CSV ueberschreitet das Sicherheitslimit von {MAX_CSV_BYTES // (1024 * 1024)} MiB.")

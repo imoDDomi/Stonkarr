@@ -63,7 +63,7 @@
             <div class="eyebrow"><span class="status-dot"></span>&nbsp;&nbsp;<span data-i18n="brand.eyebrow">Self-Hosted Equity Briefing</span></div>
             <h1>
               Stonkarr
-              <span id="env-badge" class="badge badge-ok">v2.0</span>
+              <span id="env-badge" class="badge badge-ok">Stonkarr</span>
             </h1>
             <p class="subtitle mono" id="scheduler-subtitle">Daily equity intelligence (5 &amp; 20 trading days)</p>
           </div>
@@ -206,7 +206,7 @@
             <div class="eyebrow" data-i18n="journal.eyebrow">Track Record</div>
             <h2 data-i18n="journal.title">Immutable Forecast Journal</h2>
             <p class="muted small" data-i18n="journal.subtitle">
-              Every briefing archives 5D and 20D directional calls upfront. Real price performance is evaluated automatically after 5 and 20 trading days.
+              Review each stock against the fifth and twentieth closing prices after the briefing date.
             </p>
           </div>
           <div class="action-group">
@@ -214,11 +214,21 @@
           </div>
         </div>
 
-        <div class="grid-2" id="journal-stats-cards"></div>
+        <div class="card">
+          <div class="journal-filter">
+            <label for="journal-symbol" data-i18n="journal.th_stock">Stock</label>
+            <select id="journal-symbol"></select>
+            <label for="journal-model" data-i18n="rep.model">Model</label>
+            <select id="journal-model"></select>
+          </div>
+          <p class="muted small" data-i18n="journal.method"></p>
+        </div>
+        <div class="grid-2" id="journal-stats-cards" aria-live="polite"></div>
 
         <div class="card">
           <h3 data-i18n="journal.table_title">Archived Forecasts</h3>
           <div id="journal-table-wrap" class="table-scroll"></div>
+          <button type="button" class="btn btn-secondary btn-sm mt-sm hidden" id="journal-more" data-i18n="journal.more">Show older forecasts</button>
         </div>
       </section>
 
@@ -446,6 +456,7 @@
                 <div>
                   <div class="eyebrow" data-i18n="settings.ai_eyebrow">AI Models &amp; Fallback (Gemini &amp; NVIDIA NIM)</div>
                   <div id="ai-models-status" class="muted small"></div>
+                  <p class="muted small" data-i18n="settings.model_tip"></p>
                 </div>
                 <button id="btn-refresh-models" class="btn btn-secondary btn-sm" data-i18n="settings.btn_refresh_models" type="button">Refresh models</button>
               </div>
@@ -497,6 +508,10 @@
                 </div>
               </div>
               <div class="field">
+                <label for="set-evidence-count" data-i18n="settings.evidence_count">Sources per stock</label>
+                <input id="set-evidence-count" type="number" min="3" max="12" value="8" required />
+              </div>
+              <div class="field">
                 <label for="set-nvidia-base-url" data-i18n="settings.nvidia_base_url">NVIDIA / OpenAI-compatible API URL</label>
                 <input id="set-nvidia-base-url" type="text" value="https://integrate.api.nvidia.com/v1" placeholder="https://integrate.api.nvidia.com/v1" />
               </div>
@@ -539,7 +554,7 @@
               </label>
               <div class="field">
                 <label for="set-external-base-url" data-i18n="settings.base_url">Web UI URL for clickable run link</label>
-                <input id="set-external-base-url" type="text" placeholder="e.g. http://192.168.178.50:8088 (blank = auto-detected)" />
+                <input id="set-external-base-url" type="text" placeholder="e.g. http://192.168.178.50:8088" />
               </div>
 
               <hr class="divider" />

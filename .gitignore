@@ -1,5 +1,12 @@
 # Lokale Daten, Datenbanken und Geheimnisse (niemals ins Repository!)
 .local/
+/data/
+/secrets/
+/import/
+*.csv
+*.tmp
+*.key
+*.pem
 .env
 .env.*
 *.sqlite

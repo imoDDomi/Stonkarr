@@ -4,10 +4,24 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
+import threading
 from pathlib import Path
 from typing import Dict, Iterable, List
 
-from .config import SECRETS_PATH
+from .config import DEMO_MODE, SECRETS_PATH
+
+
+def atomic_write_secret(path: Path, content: str) -> None:
+    """Create a private file before writing any bytes and replace atomically."""
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, temp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+        os.replace(temp, path)
+    finally:
+        Path(temp).unlink(missing_ok=True)
 
 KNOWN_SECRET_KEYS = (
     "gemini_api_key",
@@ -42,11 +56,13 @@ def mask_secret(value: str) -> str:
 class SecretsStore:
     """Speichert Geheimnisse getrennt von der DB in /secrets/secrets.json (0600)."""
 
-    def __init__(self, path: Path = SECRETS_PATH) -> None:
+    def __init__(self, path: Path = SECRETS_PATH, *, demo: bool = DEMO_MODE) -> None:
         self.path = path
+        self.demo = demo
+        self._lock = threading.Lock()
 
     def load_all(self) -> Dict[str, str]:
-        if not self.path.exists():
+        if self.demo or not self.path.exists():
             return {}
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
@@ -57,6 +73,8 @@ class SecretsStore:
         return {}
 
     def get(self, key: str) -> str:
+        if self.demo:
+            return ""
         stored = self.load_all().get(key, "").strip()
         if stored:
             return stored
@@ -67,6 +85,12 @@ class SecretsStore:
 
     def save_updates(self, updates: Dict[str, str]) -> Dict[str, Dict[str, object]]:
         """Aktualisiert Schluessel. Leerer String belaesst bestehenden Wert, '__CLEAR__' loescht ihn."""
+        if self.demo:
+            raise ValueError("API keys are disabled in demo mode.")
+        with self._lock:
+            return self._save_updates(updates)
+
+    def _save_updates(self, updates: Dict[str, str]) -> Dict[str, Dict[str, object]]:
         current = self.load_all()
         for key, value in updates.items():
             if key not in KNOWN_SECRET_KEYS:
@@ -77,18 +101,7 @@ class SecretsStore:
             elif val:
                 current[key] = val
 
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = self.path.with_suffix(".tmp")
-        tmp_path.write_text(json.dumps(current, indent=2, sort_keys=True), encoding="utf-8")
-        try:
-            os.chmod(tmp_path, 0o600)
-        except OSError:
-            pass
-        tmp_path.replace(self.path)
-        try:
-            os.chmod(self.path, 0o600)
-        except OSError:
-            pass
+        atomic_write_secret(self.path, json.dumps(current, indent=2, sort_keys=True))
         return self.status_summary()
 
     def status_summary(self) -> Dict[str, Dict[str, object]]:

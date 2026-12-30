@@ -13,7 +13,9 @@ except ImportError:  # Python < 3.9 Fallback
     ZoneInfo = None  # type: ignore[assignment]
 
 from .config import IMPORT_DIR
-from .providers import fetch_alpaca_bars, fetch_eodhd_eod
+from .forecasts import outcome
+from .llm import resolve_llm_config
+from .providers import fetch_alpaca_bars, fetch_eodhd_eod, is_eodhd_cached
 from .secrets_store import SecretsStore
 from .storage import AppDatabase
 from .tr_importer import scan_import_directory
@@ -116,64 +118,50 @@ def compute_next_run_info(settings: Dict[str, Any], now_utc: Optional[dt.datetim
     return {"enabled": False, "timezone": tz_name, "time_hhmm": hhmm, "next_run_local": "", "target_date_local": "", "is_due_now": False}
 
 
-def evaluate_due_forecasts(db: AppDatabase, secrets: SecretsStore) -> int:
-    """Prueft faellige 5T/20T-Prognosen gegen reale spaetere Kurse und traegt das Ergebnis ins Journal ein."""
-    due_rows = db.get_due_unevaluated_forecasts()
-    if not due_rows:
-        return 0
-    stocks_by_sym = {s["symbol"].upper(): s for s in db.list_stocks()}
-    a_key, a_sec = secrets.get("alpaca_api_key"), secrets.get("alpaca_api_secret")
-    e_key = secrets.get("eodhd_api_key")
+def evaluate_due_forecasts(
+    db: AppDatabase, secrets: SecretsStore, *, histories: Optional[dict] = None,
+) -> int:
+    """Group by the original instrument, not the current contents of the watchlist."""
     today = dt.datetime.now(dt.timezone.utc).date()
-    price_cache: Dict[str, Dict[str, Any]] = {}
-    updated = 0
-
-    for fc in due_rows:
-        ref_date_s = str(fc.get("reference_date") or str(fc.get("created_at", ""))[:10])
+    groups: Dict[tuple, list] = {}
+    for fc in db.get_due_unevaluated_forecasts():
         try:
-            ref_date = dt.date.fromisoformat(ref_date_s[:10])
+            ref = dt.date.fromisoformat(fc["reference_date"])
+            issued = dt.date.fromisoformat(fc["created_at"][:10])
         except ValueError:
             continue
-        elapsed_td = count_trading_days_between(ref_date, today)
-        if elapsed_td < int(fc["horizon_days"]):
-            continue
+        if (today - max(ref, issued)).days >= fc["horizon_days"]:
+            groups.setdefault((fc["reference_provider"], fc["reference_symbol"]), []).append(fc)
+    if not groups:
+        return 0
 
-        sym = str(fc["symbol"]).upper()
-        st = stocks_by_sym.get(sym)
-        if not st:
-            continue
-        if sym not in price_cache:
-            if st.get("alpaca_symbol") and a_key and a_sec:
-                p = fetch_alpaca_bars(st["alpaca_symbol"], a_key, a_sec, days=10)
-                price_cache[sym] = p.get("metrics", {}) if p.get("ok") else {}
-            elif st.get("eodhd_symbol") and e_key:
-                p = fetch_eodhd_eod(st["eodhd_symbol"], e_key, days=10)
-                price_cache[sym] = p.get("metrics", {}) if p.get("ok") else {}
+    a_key, a_sec = secrets.get("alpaca_api_key"), secrets.get("alpaca_api_secret")
+    e_key = secrets.get("eodhd_api_key")
+    cap = int(db.get_settings()["eodhd_daily_units_cap"])
+    used = int(db.get_today_usage().get("eodhd", {}).get("units_used", 0))
+    updated = 0
+    for (provider, ticker), calls in groups.items():
+        first = min(f["anchor_date"] or f["reference_date"] for f in calls)
+        days = max(35, (today - dt.date.fromisoformat(first)).days + 2)
+        closes = (histories or {}).get((provider, ticker), {})
+        if first not in closes:
+            if provider == "alpaca_basic_sip" and a_key and a_sec:
+                result = fetch_alpaca_bars(ticker, a_key, a_sec, days=days)
+                db.record_usage("alpaca", units=1, requests=1)
+            elif provider == "eodhd_free" and e_key and (used < cap or is_eodhd_cached(ticker, days)):
+                result = fetch_eodhd_eod(ticker, e_key, days=days)
+                units = int(result.get("units_used", 1))
+                if units:
+                    db.record_usage("eodhd", units=units, requests=1)
+                    used += units
             else:
-                price_cache[sym] = {}
-
-        latest = price_cache[sym].get("latest_close")
-        latest_date = str(price_cache[sym].get("latest_date", today.isoformat()))
-        ref_price = float(fc["reference_price"])
-        if not latest or ref_price <= 0:
-            continue
-
-        ret_pct = ((float(latest) / ref_price) - 1.0) * 100.0
-        direction = str(fc.get("direction", "")).lower()
-        hit: Optional[int] = None
-        if direction == "positiv":
-            hit = 1 if ret_pct > 0 else 0
-        elif direction == "negativ":
-            hit = 1 if ret_pct < 0 else 0
-
-        db.record_forecast_outcome(
-            int(fc["id"]),
-            outcome_price=float(latest),
-            outcome_date=latest_date,
-            outcome_return_pct=ret_pct,
-            outcome_hit=hit,
-        )
-        updated += 1
+                result = {}
+            if result.get("ok"):
+                closes = result.get("daily_closes") or closes
+        for fc in calls:
+            values = outcome(fc, closes, today)
+            if values:
+                updated += int(db.record_forecast_outcome(fc["id"], **values))
     return updated
 
 
@@ -202,6 +190,7 @@ class DailyScheduler:
         self._thread: Optional[threading.Thread] = None
         self.last_tick_at = ""
         self.last_backup_date = ""
+        self.last_evaluation_date = ""
         self.last_error = ""
 
     def start(self) -> None:
@@ -273,10 +262,13 @@ class DailyScheduler:
 
         info = compute_next_run_info(settings, now_utc=now)
         target_date = str(info.get("target_date_local", ""))
-        if info.get("is_due_now") and target_date and not self.db.has_scheduled_run_for_date(target_date):
-            if self.secrets.get("gemini_api_key"):
-                self.run_callback("live", target_date)
-                try:
-                    evaluate_due_forecasts(self.db, self.secrets)
-                except Exception:
-                    pass
+        if not info.get("is_due_now") or not target_date:
+            return
+        provider = resolve_llm_config(settings)["primary_provider"]
+        if self.secrets.get(f"{provider}_api_key") and not self.db.has_scheduled_run_for_date(target_date):
+            self.run_callback("live", target_date)
+            self.last_evaluation_date = target_date
+        elif self.last_evaluation_date != target_date:
+            # Price checks remain useful without an LLM key or after a restart.
+            self.last_evaluation_date = target_date
+            evaluate_due_forecasts(self.db, self.secrets)

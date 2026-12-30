@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from .config import AUTH_PATH, SETUP_KEY_PATH
+from .secrets_store import atomic_write_secret
 
 SESSION_COOKIE_NAME = "stonkarr_session"
 SESSION_TTL_REMEMBER_SECONDS = 90 * 24 * 3600  # 90 Tage bei "Angemeldet bleiben"
@@ -79,30 +80,6 @@ def _hash_sid(sid: str) -> str:
     return hashlib.sha256(sid.encode("utf-8")).hexdigest()
 
 
-def _atomic_write_secret_file(path: Path, content: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_suffix(path.suffix + ".tmp")
-    fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(content)
-    except Exception:
-        try:
-            tmp_path.unlink()
-        except OSError:
-            pass
-        raise
-    try:
-        os.chmod(tmp_path, 0o600)
-    except OSError:
-        pass
-    tmp_path.replace(path)
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
-
-
 class AuthManager:
     """Verwaltet verpflichtendes Admin-Login, persistente Sessions (Neustart-fest), Brute-Force-Schutz und CSRF (reine Stdlib)."""
 
@@ -130,7 +107,8 @@ class AuthManager:
         self._sessions: Dict[str, Dict[str, Any]] = {}
         # client_id -> list[monotonic_timestamp]
         self._failed_attempts: Dict[str, List[float]] = {}
-        self._load_persisted_sessions()
+        if self.require_auth and self.is_initialized():
+            self._load_persisted_sessions()
         if self.require_auth and not self.is_initialized() and not self.setup_secret:
             self._ensure_setup_key()
 
@@ -201,7 +179,7 @@ class AuthManager:
             if float(entry.get("expires_at", 0)) > now and bool(entry.get("remember_me", False))
         }
         try:
-            _atomic_write_secret_file(self.sessions_path, json.dumps(to_save, indent=2))
+            atomic_write_secret(self.sessions_path, json.dumps(to_save, indent=2))
         except OSError:
             pass
 
@@ -211,7 +189,7 @@ class AuthManager:
             if val:
                 return val
         key = secrets.token_urlsafe(18)
-        _atomic_write_secret_file(self.setup_key_path, key + "\n")
+        atomic_write_secret(self.setup_key_path, key + "\n")
         return key
 
     def is_initialized(self) -> bool:
@@ -277,12 +255,12 @@ class AuthManager:
             if self.setup_secret:
                 if self.setup_secret_error:
                     raise ValueError(self.setup_secret_error)
-                if not hmac.compare_digest(provided_key, self.setup_secret):
+                if not hmac.compare_digest(provided_key.encode(), self.setup_secret.encode()):
                     self._record_failure_locked(client_id)
                     raise ValueError("Invalid setup secret (must match the container SETUP_SECRET environment variable).")
             else:
                 expected_key = self._ensure_setup_key()
-                if not hmac.compare_digest(provided_key, expected_key):
+                if not hmac.compare_digest(provided_key.encode(), expected_key.encode()):
                     self._record_failure_locked(client_id)
                     raise ValueError("Invalid setup key (see local /secrets/setup_key.txt).")
 
@@ -293,7 +271,10 @@ class AuthManager:
                 "password_hash": _hash_password(pwd, salt),
                 "created_at": int(time.time()),
             }
-            _atomic_write_secret_file(self.auth_path, json.dumps(record, indent=2))
+            # Invalidate sessions left behind by a previous admin reset.
+            self.sessions_path.unlink(missing_ok=True)
+            self._sessions.clear()
+            atomic_write_secret(self.auth_path, json.dumps(record, indent=2))
             try:
                 self.setup_key_path.unlink()
             except OSError:
@@ -324,7 +305,7 @@ class AuthManager:
 
         salt = base64.b64decode(rec["salt_b64"])
         candidate = _hash_password(pwd, salt)
-        ok = hmac.compare_digest(uname, rec["username"]) and hmac.compare_digest(candidate, rec["password_hash"])
+        ok = hmac.compare_digest(uname.encode(), rec["username"].encode()) and hmac.compare_digest(candidate, rec["password_hash"])
         with self._lock:
             if not ok:
                 self._record_failure_locked(client_id)
@@ -396,7 +377,7 @@ class AuthManager:
         if not sess:
             return False
         if require_csrf:
-            return hmac.compare_digest((csrf_header or "").strip(), sess[2])
+            return hmac.compare_digest((csrf_header or "").strip().encode(), sess[2].encode())
         return True
 
     def build_set_cookie_header(self, sid: str, *, secure: bool = False, remember_me: bool = False) -> str:

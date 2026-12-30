@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
 from .config import BACKUPS_DIR, DB_PATH, DEFAULT_SETTINGS, DEFAULT_SOURCES, DEFAULT_STOCKS, LEGACY_SPIKE_DB_PATH
+from .forecasts import exposure, summarize, valid_close
 from .migrations import create_online_backup, import_legacy_spike_stocks_if_available, run_migrations
 
 
@@ -54,6 +55,7 @@ class AppDatabase:
     def _seed_defaults(self) -> None:
         now = utc_now_iso()
         with self._connect() as conn:
+            first_setup = conn.execute("SELECT 1 FROM settings LIMIT 1").fetchone() is None
             for key, value in DEFAULT_SETTINGS.items():
                 conn.execute(
                     "INSERT OR IGNORE INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)",
@@ -100,7 +102,7 @@ class AppDatabase:
                         )
 
             src_count = conn.execute("SELECT COUNT(*) FROM news_sources").fetchone()[0]
-            if src_count == 0:
+            if first_setup and src_count == 0:
                 for src in DEFAULT_SOURCES:
                     conn.execute(
                         """
@@ -501,9 +503,14 @@ class AppDatabase:
             if status == "ok" and isinstance(report.get("stocks"), list):
                 for st in report["stocks"]:
                     p = st.get("price_data") or {}
-                    ref_price = p.get("latest_close") if p.get("status") == "ok" else None
+                    ref_price = p.get("latest_close") if p.get("status") == "ok" and valid_close(p.get("latest_close")) else None
                     ref_cur = str(p.get("currency", ""))
                     ref_date = str(p.get("latest_date", ""))
+                    quote = st.get("reference_quote") or {}
+                    quote_at = quote.get("at", "")
+                    anchor_date, anchor_close = ref_date, ref_price
+                    if quote_at and valid_close(quote.get("price")) and ref_price is not None:
+                        ref_date, ref_price = quote_at[:10], quote["price"]
                     for horizon_days, hkey in ((5, "horizon_5d"), (20, "horizon_20d")):
                         h = st.get(hkey) or {}
                         conn.execute(
@@ -511,8 +518,10 @@ class AppDatabase:
                             INSERT INTO forecasts (
                                 run_id, created_at, symbol, name, horizon_days, direction, status,
                                 evidence_score, calibrated_probability, reference_price,
-                                reference_currency, reference_date, catalyst_summary
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)
+                                reference_currency, reference_date, catalyst_summary,
+                                reference_provider, reference_symbol, exposure_pct,
+                                quote_at, quote_feed, anchor_date, anchor_close
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                             """,
                             (
                                 run_id,
@@ -527,6 +536,13 @@ class AppDatabase:
                                 ref_cur,
                                 ref_date,
                                 str(h.get("catalyst_summary", ""))[:260],
+                                str(p.get("provider", "")),
+                                str(p.get("provider_symbol", "")),
+                                exposure(st),
+                                quote_at,
+                                quote.get("feed", "EOD") if ref_price is not None else "",
+                                anchor_date,
+                                anchor_close,
                             ),
                         )
         return self.get_analysis_run(run_id)  # type: ignore[return-value]
@@ -568,7 +584,12 @@ class AppDatabase:
             ).fetchone()
             if not row:
                 return None
-            return _hydrate_run_full(row)
+            run = _hydrate_run_full(row)
+            run["forecasts"] = [dict(f) for f in conn.execute(
+                "SELECT * FROM forecasts WHERE run_id = ? ORDER BY symbol, horizon_days", (run_id,)
+            )]
+            run["forecast_stats"] = summarize(run["forecasts"]) if run["mode"] == "live" else {}
+            return run
 
     def get_latest_ok_run(self) -> Optional[Dict[str, Any]]:
         with self._connect() as conn:
@@ -579,34 +600,42 @@ class AppDatabase:
 
     # --- Forecast Journal & Outcomes ---
 
-    def list_forecasts(self, limit: int = 80) -> List[Dict[str, Any]]:
+    def forecast_symbols(self) -> List[str]:
+        with self._connect() as conn:
+            return [r[0] for r in conn.execute("SELECT DISTINCT symbol FROM forecasts ORDER BY symbol")]
+
+    def forecast_models(self) -> List[str]:
+        with self._connect() as conn:
+            return [r[0] for r in conn.execute(
+                "SELECT DISTINCT model_id FROM forecast_runs WHERE mode='live' AND status='ok' ORDER BY model_id"
+            )]
+
+    def list_forecasts(self, limit: int = 80, *, before: int = 0, symbol: str = "", model: str = "") -> List[Dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT f.*, r.mode AS run_mode
+                SELECT f.*, r.mode AS run_mode, r.model_used
                 FROM forecasts f
-                INNER JOIN analysis_runs r ON r.id = f.run_id
-                ORDER BY f.id DESC
-                LIMIT ?
+                INNER JOIN forecast_runs r ON r.id = f.run_id
+                WHERE (? = 0 OR f.id < ?) AND (? = '' OR f.symbol = ?)
+                  AND (? = '' OR r.model_id = ?)
+                ORDER BY f.id DESC LIMIT ?
                 """,
-                (limit,),
+                (before, before, symbol, symbol, model, model, limit),
             ).fetchall()
             return [dict(r) for r in rows]
 
     def get_due_unevaluated_forecasts(self) -> List[Dict[str, Any]]:
-        """Liefert offene Live-Prognosen mit Referenzkurs, die spaeter ausgewertet werden koennen."""
         with self._connect() as conn:
             rows = conn.execute(
                 """
                 SELECT f.*
                 FROM forecasts f
                 INNER JOIN analysis_runs r ON r.id = f.run_id
-                WHERE r.mode = 'live'
-                  AND f.evaluated_at = ''
-                  AND f.reference_price IS NOT NULL
-                  AND f.reference_price > 0
-                ORDER BY f.id ASC
-                LIMIT 100
+                WHERE r.mode = 'live' AND r.status = 'ok'
+                  AND f.evaluated_at = '' AND f.reference_price > 0
+                  AND f.reference_symbol <> '' AND f.reference_date <> ''
+                ORDER BY f.id
                 """
             ).fetchall()
             return [dict(r) for r in rows]
@@ -619,50 +648,35 @@ class AppDatabase:
         outcome_date: str,
         outcome_return_pct: float,
         outcome_hit: Optional[int],
-    ) -> None:
-        now = utc_now_iso()
+        adjusted_reference_price: float,
+        strategy_return_pct: Optional[float],
+    ) -> bool:
         with self._connect() as conn:
-            conn.execute(
+            written = conn.execute(
                 """
                 UPDATE forecasts
                 SET outcome_price = ?, outcome_date = ?, outcome_return_pct = ?,
-                    outcome_hit = ?, evaluated_at = ?
+                    outcome_hit = ?, adjusted_reference_price = ?, strategy_return_pct = ?, evaluated_at = ?
                 WHERE id = ? AND evaluated_at = ''
                 """,
-                (round(outcome_price, 4), outcome_date, round(outcome_return_pct, 2), outcome_hit, now, forecast_id),
+                (outcome_price, outcome_date, outcome_return_pct, outcome_hit, adjusted_reference_price,
+                 strategy_return_pct, utc_now_iso(), forecast_id),
             )
+            return written.rowcount == 1
 
-    def get_forecast_stats(self) -> Dict[str, Any]:
-        """Deskriptive Auswertung des Prognosejournals (ohne kuenstliche ML-Kalibrierung)."""
-        stats: Dict[str, Any] = {}
+    def get_forecast_stats(self, symbol: str = "", model: str = "") -> Dict[str, Any]:
         with self._connect() as conn:
-            for horizon in (5, 20):
-                rows = conn.execute(
-                    """
-                    SELECT f.direction, f.outcome_return_pct, f.outcome_hit
-                    FROM forecasts f
-                    INNER JOIN analysis_runs r ON r.id = f.run_id
-                    WHERE r.mode = 'live' AND f.horizon_days = ?
-                    """,
-                    (horizon,),
-                ).fetchall()
-                total = len(rows)
-                evaluated = [r for r in rows if r["outcome_return_pct"] is not None]
-                directional = [r for r in evaluated if r["outcome_hit"] is not None]
-                hits = sum(1 for r in directional if int(r["outcome_hit"]) == 1)
-                avg_ret = (
-                    round(sum(float(r["outcome_return_pct"]) for r in evaluated) / len(evaluated), 2)
-                    if evaluated
-                    else None
-                )
-                stats[f"h{horizon}d"] = {
-                    "total_live_forecasts": total,
-                    "evaluated_count": len(evaluated),
-                    "directional_evaluated_count": len(directional),
-                    "hit_rate_pct": round((hits / len(directional)) * 100.0, 1) if directional else None,
-                    "avg_return_pct": avg_ret,
-                }
-        return stats
+            rows = conn.execute(
+                """
+                SELECT f.run_id, f.horizon_days, f.outcome_return_pct, f.outcome_hit,
+                       f.exposure_pct, f.strategy_return_pct, f.legacy_outcome
+                FROM forecasts f JOIN forecast_runs r ON r.id = f.run_id
+                WHERE r.mode = 'live' AND r.status = 'ok' AND (? = '' OR f.symbol = ?)
+                  AND (? = '' OR r.model_id = ?)
+                """,
+                (symbol, symbol, model, model),
+            )
+            return summarize(dict(r) for r in rows)
 
     # --- Notification Outbox ---
 

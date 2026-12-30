@@ -27,12 +27,12 @@ RUN apt-get update \
 
 # Unraid-compatible non-root user (UID 99 / GID 100 = nobody:users)
 RUN mkdir -p /opt/app /data /secrets /import \
-    && chown -R 99:100 /opt/app /data /secrets /import
+    && chown 99:100 /data /secrets /import
 
 WORKDIR /opt/app
 
-COPY --chown=99:100 LICENSE THIRD_PARTY_NOTICES.md PRIVACY.md SECURITY.md /opt/app/
-COPY --chown=99:100 app /opt/app/app
+COPY LICENSE THIRD_PARTY_NOTICES.md PRIVACY.md SECURITY.md /opt/app/
+COPY app /opt/app/app
 
 USER 99:100
 

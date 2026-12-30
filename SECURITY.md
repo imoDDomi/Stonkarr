@@ -44,10 +44,22 @@ Stonkarr is designed as a single-container, zero-dependency (Python Standard Lib
 
 ---
 
+## Private network access
+
+The HTTP server checks the TCP peer before serving the login page, assets, health checks or API. It accepts loopback, private IPv4 ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), IPv6 unique local addresses (`fc00::/7`) and shared addresses (`100.64.0.0/10`, used by Tailscale and some carriers). Forwarded headers cannot grant access. Admin login remains mandatory outside the isolated demo.
+
+An address alone cannot prove VPN membership. Proxies and address translation can make public clients appear local. Limit the published port to the actual LAN and VPN subnets at the network boundary, including IPv6. Keep WAN port forwarding, public tunnels and public proxy routes to Stonkarr disabled. See [Docker port publishing](https://docs.docker.com/engine/network/port-publishing/) and [Docker firewall behavior](https://docs.docker.com/engine/network/packet-filtering-firewalls/).
+
 ## Self-Hosting Hardening Checklist
 
 1. **Keep Stonkarr on your private LAN or VPN (recommended):** Access via local network, Tailscale, or WireGuard whenever possible.
-2. **Use HTTPS if exposed beyond LAN:** Never expose plain HTTP to the public internet. Place an HTTPS reverse proxy (e.g. Caddy, Traefik, Nginx Proxy Manager) in front of Stonkarr and forward `X-Forwarded-Proto: https` so Stonkarr automatically enables `Secure` cookies and `HSTS`.
+2. **Prefer internal HTTPS.** A private HTTPS reverse proxy can encrypt the LAN connection. Have it overwrite `X-Forwarded-Proto` with `https` so Stonkarr enables `Secure` cookies and HSTS.
 3. **Choose a strong, unique admin password:** At least 12–16 random characters (stored in your password manager).
 4. **Restrict `/secrets` host permissions:** Keep `/secrets` on local disk owned by `99:100` and never expose `/data` or `/secrets` via public file shares.
 5. **Keep backups safe:** Automatic SQLite backups in `/data/backups/` contain your stock lists and analysis reports (no API keys or passwords).
+6. **Limit exposure.** Compose binds to loopback unless `STONKARR_BIND_IP` is set. Use a private interface for LAN access. Configure a trusted proxy to replace forwarded headers and block direct public traffic to the backend. Set the canonical Web UI URL for scheduled alerts.
+7. **Protect keys.** Generate setup secrets locally. Keep credentials out of feed URLs and model IDs. Use only a trusted HTTPS inference endpoint and the key issued for that endpoint. Changing this setting changes the destination of your key and analysis data. On Windows, restrict the parent directory ACL to your user. Unix file modes apply on Linux.
+
+## Repository maintenance
+
+Protect `main` against force pushes and deletion while allowing regular maintainer pushes. Protect version tags against updates and deletion. Keep secret scanning, push protection and private reporting enabled. Review changes in external pull requests before approving workflow runs. The CI jobs that test pull requests have read access. Only the push job publishes packages and only the tag release job requests repository write access. Update pinned action revisions from the upstream repositories and review the allowed actions before adding a new one.

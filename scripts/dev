@@ -9,7 +9,7 @@ pick_python() {
     echo "$PYTHON_BIN"
     return
   fi
-  for candidate in python3.12 python3.11 python3; do
+  for candidate in python3.12 python3.11 python3 python; do
     if command -v "$candidate" >/dev/null 2>&1; then
       echo "$candidate"
       return
@@ -46,14 +46,30 @@ cmd_demo() {
   echo "[dev] Starte Stonkarr im isolierten Demo-Modus (0 externe API-Aufrufe) auf http://${host}:${port} ..."
   APP_ENV=development \
   DEMO_MODE=1 \
-  DATA_DIR="${DATA_DIR:-$ROOT_DIR/.local/demo}" \
-  SECRETS_DIR="${SECRETS_DIR:-$ROOT_DIR/.local/demo}" \
+  DATA_DIR="${DATA_DIR:-$ROOT_DIR/.local}" \
+  SECRETS_DIR="${SECRETS_DIR:-$ROOT_DIR/.local}" \
   exec "$PY" -m app.server --host "$host" --port "$port"
 }
 
 cmd_test() {
   echo "[dev] Starte Testsuite mit $("$PY" --version) ..."
-  "$PY" -m unittest discover -s tests -v
+  # Never read a developer's real credentials or initialize their local admin during tests.
+  "$PY" - <<'PYEOF'
+import os
+from pathlib import Path
+import tempfile
+import unittest
+
+with tempfile.TemporaryDirectory(prefix="stonkarr-tests-") as root:
+    os.environ.update(APP_ENV="development", DEMO_MODE="0", EXTERNAL_BASE_URL="",
+                      DATA_DIR=str(Path(root) / "data"), SECRETS_DIR=str(Path(root) / "secrets"),
+                      IMPORT_DIR=str(Path(root) / "import"))
+    os.environ.pop("SETUP_SECRET", None)
+    from app.secrets_store import ENV_FALLBACK_MAP
+    for key in ENV_FALLBACK_MAP.values():
+        os.environ.pop(key, None)
+    unittest.main(module=None, argv=["unittest", "discover", "-s", "tests", "-v"])
+PYEOF
 }
 
 cmd_check() {
@@ -151,15 +167,18 @@ print(
 PYEOF
 
   echo "[dev] 4/5 Geheimnis- & Repo-Hygiene-Pruefung ..."
-  if [ -d "$ROOT_DIR/.git" ] && command -v git >/dev/null 2>&1; then
-    tracked_secrets="$(git ls-files | grep -E '(^\.local/|secrets\.json$|auth\.json$|sessions\.json$|setup_key\.txt$|\.pat$|\.sqlite)' || true)"
+  if [ -e "$ROOT_DIR/.git" ] && command -v git >/dev/null 2>&1; then
+    tracked_secrets="$(git ls-files | grep -Ei '(^(\.local|data|import|secrets)/|(^|/)\.env($|\.)|secrets\.json$|auth\.json$|sessions\.json$|setup_key\.txt$|\.(csv|key|pem|tmp|pat|db)$|\.sqlite)' || true)"
     if [ -n "$tracked_secrets" ]; then
       echo "FEHLER: Sensible lokale Dateien sind in Git getrackt:" >&2
       echo "$tracked_secrets" >&2
       exit 1
     fi
-    if git grep -n -E 'AIzaSy[0-9A-Za-z_-]{20,}|nvapi-[0-9A-Za-z_-]{20,}|ghp_[0-9A-Za-z]{20,}|github_pat_[0-9A-Za-z_]{20,}' -- ':!tests/*' ':!scripts/dev' >/dev/null 2>&1; then
+    if git grep -q -I --untracked -E 'AIzaSy[0-9A-Za-z_-]{20,}|nvapi-[0-9A-Za-z_-]{20,}|gh[pousr]_[0-9A-Za-z]{20,}|github_pat_[0-9A-Za-z_]{20,}|sk-[0-9A-Za-z_-]{28,}|BEGIN (OPENSSH |RSA |EC |DSA |ENCRYPTED )?PRIVATE KEY' -- .; then
       echo "FEHLER: Moeglicher echter API-Key oder PAT im Repository gefunden!" >&2
+      exit 1
+    elif [ "$?" -ne 1 ]; then
+      echo "FEHLER: git grep fehlgeschlagen." >&2
       exit 1
     fi
   fi
@@ -202,15 +221,18 @@ cmd_image_test() {
   }
   trap cleanup EXIT
 
-  mkdir -p "$SMOKE_TMP_DIR/data" "$SMOKE_TMP_DIR/secrets" "$SMOKE_TMP_DIR/import"
-  # Container laeuft als Unraid-UID 99:100 (nobody:users)
-  chmod 777 "$SMOKE_TMP_DIR/data" "$SMOKE_TMP_DIR/secrets" "$SMOKE_TMP_DIR/import"
+  # The host must own the directories for cleanup. UID 99 creates files with
+  # umask 077. These writable test mounts live inside a private mktemp folder.
+  mkdir -p "$SMOKE_TMP_DIR/data/backups" "$SMOKE_TMP_DIR/secrets" "$SMOKE_TMP_DIR/import"
+  chmod 777 "$SMOKE_TMP_DIR/data" "$SMOKE_TMP_DIR/data/backups" "$SMOKE_TMP_DIR/secrets" "$SMOKE_TMP_DIR/import"
 
   SETUP_SECRET_GEN="$("$PY" -c "import secrets; print(secrets.token_hex(24))")"
 
   echo "[dev] Starte Container #1 (${SMOKE_C1}) mit verpflichtendem Admin-Login & SETUP_SECRET auf 127.0.0.1:${test_port} ..."
   "$SMOKE_RUNTIME" run -d \
     --name "$SMOKE_C1" \
+    --read-only \
+    --pids-limit=256 \
     --security-opt no-new-privileges:true \
     --cap-drop ALL \
     -e "SETUP_SECRET=${SETUP_SECRET_GEN}" \
@@ -227,6 +249,7 @@ cmd_image_test() {
 import json
 import os
 import pathlib
+import secrets
 import time
 import urllib.error
 import urllib.request
@@ -278,7 +301,7 @@ req_setup = urllib.request.Request(
     data=json.dumps(
         {
             "username": "admin",
-            "password": "SmokeTestPassword2026!",
+            "password": secrets.token_hex(24),
             "setup_key": setup_key,
             "remember_me": True,
         }
@@ -307,6 +330,7 @@ with urllib.request.urlopen(req_run, timeout=15) as r:
     assert r.status == 201
     res = json.loads(r.read().decode("utf-8"))
     assert res["run"]["status"] == "ok"
+    assert res["run"]["forecasts"] and res["run"]["forecast_stats"] == {}
     print(f"[smoke] Demo-Lauf #{res['run']['id']} erfolgreich erzeugt.")
 
 req_bk = urllib.request.Request(
@@ -331,6 +355,8 @@ PYEOF
 
   "$SMOKE_RUNTIME" run -d \
     --name "$SMOKE_C2" \
+    --read-only \
+    --pids-limit=256 \
     --security-opt no-new-privileges:true \
     --cap-drop ALL \
     -p "127.0.0.1:${test_port}:8080" \
@@ -373,6 +399,7 @@ with urllib.request.urlopen(req, timeout=5) as r:
     latest = json.loads(r.read().decode("utf-8"))
     assert latest["status"] == "ok"
     assert latest["mode"] == "demo"
+    assert latest["forecasts"] and latest["forecast_stats"] == {}
     print(f"[smoke] Persistenz nach Neustart bestaetigt: Bericht #{latest['id']} & 90-Tage-Session weiterhin gueltig.")
 PYEOF
 

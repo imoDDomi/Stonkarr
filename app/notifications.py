@@ -47,7 +47,6 @@ def _resolve_base_url(settings: Optional[Dict[str, Any]] = None, explicit_url: s
         explicit_url,
         str((settings or {}).get("external_base_url", "")),
         EXTERNAL_BASE_URL,
-        str((settings or {}).get("detected_base_url", "")),
     ]
     for cand in candidates:
         cleaned = (cand or "").strip().rstrip("/")
@@ -147,6 +146,8 @@ def format_daily_digest(
 
     # Zusaetzliche Risikowarnungen beruecksichtigen, falls nicht schon ueber stocks erfasst
     for w in risks:
+        if w.get("actionable") is False:
+            continue
         sym = str(w.get("symbol", "")).upper().strip()
         if sym and sym not in seen_sell:
             seen_sell.add(sym)
@@ -401,9 +402,9 @@ def dispatch_report_notifications(
         error_message=err,
     )
     if status == "sent":
-        print(f"[notify] Pushover sent (run=#{run_id}, prio={prio}): {digest['title']}", flush=True)
+        print(f"[notify] Pushover sent (run=#{run_id}, prio={prio})", flush=True)
     else:
-        print(f"[notify] Pushover error (run=#{run_id}): {err}", flush=True)
+        print(f"[notify] Pushover error (run=#{run_id})", flush=True)
     return [
         {
             "channel": "pushover",

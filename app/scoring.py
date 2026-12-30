@@ -5,7 +5,11 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Set
 
-RULE_VERSION = "app-rules-v1"
+RULE_VERSION = "app-rules-v2"
+
+
+def _as_list(value: Any) -> list:
+    return value if isinstance(value, list) else []
 
 
 def _clamp_0_2(value: Any) -> int:
@@ -30,7 +34,9 @@ def validate_and_score_report(evidence_packet: Dict[str, Any], llm_parsed: Dict[
     stocks_by_sym: Dict[str, Dict[str, Any]] = {str(s["symbol"]).upper(): s for s in evidence_packet.get("stocks", [])}
 
     analysis_by_sym: Dict[str, Dict[str, Any]] = {}
-    for item in llm_parsed.get("stock_analyses") or []:
+    for item in _as_list(llm_parsed.get("stock_analyses")):
+        if not isinstance(item, dict):
+            continue
         sym = str(item.get("symbol", "")).upper().strip()
         if sym:
             analysis_by_sym[sym] = item
@@ -82,12 +88,14 @@ def validate_and_score_report(evidence_packet: Dict[str, Any], llm_parsed: Dict[
             continue
 
         item_issues: List[str] = []
-        cited_raw = [str(x).strip() for x in (raw.get("cited_evidence_ids") or []) if str(x).strip()]
+        cited_raw = [x.strip() for x in _as_list(raw.get("cited_evidence_ids")) if isinstance(x, str) and x.strip()]
         valid_cited: List[Dict[str, Any]] = []
         invalid_ids: List[str] = []
-        for eid in cited_raw:
-            if eid in valid_ev_ids:
-                valid_cited.append(ev_lookup[eid])
+        for eid in dict.fromkeys(cited_raw):
+            source = ev_lookup.get(eid)
+            owner = str((source or {}).get("related_symbol") or "").upper()
+            if source and (owner == "MACRO" or (owner in ("", sym) and eid in st_pkg.get("evidence_ids", [eid]))):
+                valid_cited.append(source)
             else:
                 invalid_ids.append(eid)
 
@@ -96,24 +104,35 @@ def validate_and_score_report(evidence_packet: Dict[str, Any], llm_parsed: Dict[
             item_issues.append(msg)
             validation_issues.append({"code": "HALLUCINATED_EVIDENCE_ID", "symbol": sym, "severity": "error", "message": msg})
 
-        h5 = raw.get("horizon_5d") or {}
-        h20 = raw.get("horizon_20d") or {}
+        horizons = []
+        for key in ("horizon_5d", "horizon_20d"):
+            h = dict(raw[key]) if isinstance(raw.get(key), dict) else {}
+            if h.get("direction") not in ("positiv", "neutral", "negativ", "unklar"):
+                h["direction"] = "unklar"
+            horizons.append(h)
+        h5, h20 = horizons
         sim = _jaccard_similarity(str(h5.get("thesis", "")), str(h20.get("thesis", "")))
         if sim >= 0.72:
             msg = f"5T- und 20T-These sind sehr aehnlich (Ueberlappung {int(sim * 100)} %)."
             item_issues.append(msg)
             validation_issues.append({"code": "HORIZONS_TOO_SIMILAR", "symbol": sym, "severity": "warn", "message": msg})
 
-        crit = raw.get("criteria_assessment") or {}
+        crit = raw["criteria_assessment"] if isinstance(raw.get("criteria_assessment"), dict) else {}
         c_rel = _clamp_0_2(crit.get("event_reliability"))
         c_mag = _clamp_0_2(crit.get("economic_link_and_magnitude"))
         c_nov = _clamp_0_2(crit.get("novelty_vs_expectations"))
         c_price = _clamp_0_2(crit.get("price_basis_usable")) if price_ok else 0
         c_proven = 0
 
-        if valid_cited and all(e.get("headline_only") for e in valid_cited) and c_rel > 1:
-            c_rel = 1
-            item_issues.append("Alle zitierten Belege sind Headline-only -> Verlaesslichkeit lokal auf 1 begrenzt.")
+        company_evidence = [e for e in valid_cited if e.get("related_symbol") != "MACRO"]
+        supported = any(not e.get("headline_only") and not e.get("likely_paywall")
+                        and not e.get("low_quality_seo") and e.get("age_hours", 0) is not None
+                        for e in company_evidence)
+        if not supported:
+            c_rel = min(c_rel, 1 if company_evidence else 0)
+            item_issues.append("Keine datierte, aussagekräftige Unternehmensmeldung für eine Handelsentscheidung."
+                               if evidence_packet.get("language") == "de"
+                               else "No dated, substantive company evidence to support a trade.")
 
         score = max(1, c_rel + c_mag + c_nov + c_price + c_proven)
         cap_reason = "Max. 8/10 ohne statistische Kalibrierung (T26)"
@@ -129,11 +148,19 @@ def validate_and_score_report(evidence_packet: Dict[str, Any], llm_parsed: Dict[
             cap_reason = "Gedeckelt auf <=6 wegen fehlender aktueller Preisbasis"
 
         status = str(raw.get("suggested_action", "Abwarten"))
-        if invalid_ids:
+        if status not in ("Kauf pruefen", "Aufstockung pruefen", "Verkauf pruefen", "Halten",
+                          "Beobachten", "Abwarten", "Nicht bewertbar"):
             status = "Abwarten"
-        elif not price_ok and status in ("Aufstockung pruefen", "Kauf pruefen"):
+        actionable = supported and c_rel > 0 and not invalid_ids and event_status in ("bestaetigt", "angekuendigt")
+        if invalid_ids or (not actionable and status in ("Kauf pruefen", "Aufstockung pruefen", "Verkauf pruefen")):
+            status = "Abwarten"
+        elif not st_pkg["is_portfolio_holding"] and status in ("Halten", "Verkauf pruefen"):
             status = "Beobachten"
-            item_issues.append("Ohne gueltige Kursbasis auf 'Beobachten' herabgestuft.")
+        elif not price_ok and status in ("Aufstockung pruefen", "Kauf pruefen", "Verkauf pruefen", "Halten"):
+            status = "Abwarten" if st_pkg["is_portfolio_holding"] else "Beobachten"
+            item_issues.append("Kein Handelssignal ohne gültigen Kurs."
+                               if evidence_packet.get("language") == "de"
+                               else "A trade needs a valid price.")
         elif score < 7 and status in ("Aufstockung pruefen", "Kauf pruefen"):
             status = "Beobachten" if not st_pkg["is_portfolio_holding"] else "Halten"
             item_issues.append(f"Belegstaerke {score}/10 < 7 -> keine hervorgehobene Kauf-/Aufstockungsprioritaet.")
@@ -146,7 +173,10 @@ def validate_and_score_report(evidence_packet: Dict[str, Any], llm_parsed: Dict[
             status = "Abwarten"
             item_issues.append("Datenquelle fuer dieses Symbol ausgefallen -> kein scheinbar bestaetigtes 'Halten' (T07).")
 
-        thesis_broken = bool(raw.get("thesis_broken_risk")) and not invalid_ids
+        reported_risk = raw.get("thesis_broken_risk") is True and supported and not invalid_ids
+        thesis_broken = reported_risk and actionable and price_ok
+        if reported_risk and st_pkg["is_portfolio_holding"]:
+            status = "Verkauf pruefen" if thesis_broken else "Abwarten"
 
         entry = {
             "symbol": sym,
@@ -182,7 +212,7 @@ def validate_and_score_report(evidence_packet: Dict[str, Any], llm_parsed: Dict[
                 }
                 for e in valid_cited
             ],
-            "observed_facts": raw.get("observed_facts") or [],
+            "observed_facts": raw["observed_facts"] if isinstance(raw.get("observed_facts"), list) else [],
             "magnitude_vs_company_size": raw.get("magnitude_vs_company_size", ""),
             "horizon_5d": h5,
             "horizon_20d": h20,
@@ -196,13 +226,14 @@ def validate_and_score_report(evidence_packet: Dict[str, Any], llm_parsed: Dict[
         }
         evaluated_stocks.append(entry)
 
-        if entry["is_portfolio_holding"] and (thesis_broken or status == "Verkauf pruefen"):
+        if entry["is_portfolio_holding"] and (reported_risk or status == "Verkauf pruefen"):
             risk_warnings.append(
                 {
                     "symbol": sym,
                     "name": entry["name"],
                     "evidence_score": score,
                     "status": status,
+                    "actionable": status == "Verkauf pruefen",
                     "reason": h5.get("catalyst_summary") or entry["strongest_counterargument"],
                 }
             )
@@ -229,7 +260,9 @@ def validate_and_score_report(evidence_packet: Dict[str, Any], llm_parsed: Dict[
     held_names = {s["name"].lower() for s in stocks_by_sym.values()}
     held_syms = set(stocks_by_sym.keys())
     validated_ideas: List[Dict[str, Any]] = []
-    for idea in (llm_parsed.get("new_ideas") or [])[:5]:
+    for idea in _as_list(llm_parsed.get("new_ideas"))[:5]:
+        if not isinstance(idea, dict):
+            continue
         ticker_hint = str(idea.get("ticker_hint", "")).upper().strip()
         comp_name = str(idea.get("company_name", "")).strip()
         if not comp_name:
@@ -239,7 +272,7 @@ def validate_and_score_report(evidence_packet: Dict[str, Any], llm_parsed: Dict[
                 {"code": "IDEA_ALREADY_TRACKED", "symbol": ticker_hint or comp_name, "severity": "warn", "message": f"Neue Idee '{comp_name}' war bereits im Depot/Watchlist (T10)."}
             )
             continue
-        idea_eids = [str(e) for e in (idea.get("cited_evidence_ids") or []) if str(e) in valid_ev_ids]
+        idea_eids = [e for e in _as_list(idea.get("cited_evidence_ids")) if isinstance(e, str) and e in valid_ev_ids]
         if not idea_eids:
             validation_issues.append(
                 {"code": "IDEA_WITHOUT_VALID_EVIDENCE", "symbol": ticker_hint or comp_name, "severity": "warn", "message": f"Neue Idee '{comp_name}' ohne gueltige Beleg-ID verworfen (T04)."}

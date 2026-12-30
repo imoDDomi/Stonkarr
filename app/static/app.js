@@ -97,7 +97,26 @@ const I18N = {
     "rep.th_title": "Title",
     "journal.eyebrow": "Track Record",
     "journal.title": "Immutable Forecast Journal",
-    "journal.subtitle": "Every briefing archives 5D and 20D directional calls upfront. Real price performance is evaluated automatically after 5 and 20 trading days.",
+    "journal.subtitle": "Compare each briefing’s reference price with the fifth and twentieth closes after its UTC date. Only positive and negative forecasts count towards accuracy.",
+    "journal.quote": "Reference at publication",
+    "journal.eod": "Last available close",
+    "journal.delayed": "delayed",
+    "journal.all": "All stocks",
+    "journal.models": "All models",
+    "journal.more": "Show older forecasts",
+    "journal.briefing": "Briefing and model",
+    "journal.no_price": "No reference price",
+    "journal.no_series": "No matching series",
+    "journal.cash": "Cash",
+    "journal.strategy": "100% simulation",
+    "journal.hold": "Buy and hold",
+    "journal.adjusted": "Adjusted basis",
+    "journal.legacy": "Legacy · excluded",
+    "journal.method": "Each briefing weights eligible stocks equally. Buy, add and hold use full exposure. Selling moves the position to cash at 0% interest. Watch and wait are excluded. Results average complete briefings in local currencies, before fees, spreads and taxes. Quotes can be delayed. When unavailable, the last close is used.",
+    "journal.sample": "{done} of {total} evaluated · {directions} directional calls · {runs} complete briefings",
+    "settings.evidence_count": "Maximum news items per stock (3–12)",
+    "settings.model_tip": "Try Gemini Helium with Hydrogen as fallback. A listed model may require billing. Test both with your own API key. ChatGPT Plus does not include API access.",
+    "settings.models_failed": "catalog unavailable",
     "journal.btn_eval": "Evaluate due forecasts now",
     "journal.table_title": "Archived Forecasts",
     "journal.h5_title": "5-Trading-Day Track Record (Live)",
@@ -214,7 +233,7 @@ const I18N = {
     "settings.prio_normal": "Normal (0)",
     "settings.prio_high": "High (1)",
     "settings.po_high_action": "Automatically use high priority (1) on Buy/Sell alerts",
-    "settings.base_url": "Web UI URL for clickable run link",
+    "settings.base_url": "Web UI URL for links in scheduled alerts",
     "settings.tr_enabled": "Automatically watch Trade Republic folder",
     "settings.tr_disable_sold": "Disable completely sold positions",
     "settings.tr_include_funds": "Also import ETFs / Funds (FUND)",
@@ -407,8 +426,27 @@ const I18N = {
     "rep.th_src": "Quelle",
     "rep.th_title": "Titel",
     "journal.eyebrow": "Bilanz",
-    "journal.title": "Unveraenderliches Prognosejournal",
-    "journal.subtitle": "Jeder Bericht archiviert 5T- und 20T-Einschaetzungen vorab. Nach 5 bzw. 20 Handelstagen wird die echte Kursentwicklung automatisch nachgetragen.",
+    "journal.title": "Prognosejournal",
+    "journal.subtitle": "Vergleich des Referenzkurses mit dem 5. und 20. Schlusskurs nach dem Berichtstag (UTC). Nur positive und negative Prognosen zählen für die Trefferquote.",
+    "journal.quote": "Referenz bei Veröffentlichung",
+    "journal.eod": "Letzter Schlusskurs",
+    "journal.delayed": "verzögert",
+    "journal.all": "Alle Aktien",
+    "journal.models": "Alle Modelle",
+    "journal.more": "Ältere Prognosen zeigen",
+    "journal.briefing": "Bericht und Modell",
+    "journal.no_price": "Kein Referenzkurs",
+    "journal.no_series": "Kursreihe fehlt",
+    "journal.cash": "Bargeld",
+    "journal.strategy": "100 %-Simulation",
+    "journal.hold": "Kaufen und halten",
+    "journal.adjusted": "Bereinigte Basis",
+    "journal.legacy": "Altbestand · ausgenommen",
+    "journal.method": "Jede berücksichtigte Aktie zählt gleich viel. Bei Kauf, Aufstocken und Halten ist der Anteil voll investiert, bei Verkauf bleibt er als unverzinstes Bargeld liegen. Beobachten und Abwarten sind ausgenommen. Der Durchschnitt umfasst vollständige Berichte in der jeweiligen Kurswährung vor Gebühren, Spreads und Steuern. Kurse können verzögert sein. Fehlt ein aktueller Kurs, gilt der letzte Schlusskurs.",
+    "journal.sample": "{done} von {total} ausgewertet · {directions} Richtungsprognosen · {runs} vollständige Berichte",
+    "settings.evidence_count": "Maximale Meldungen pro Aktie (3–12)",
+    "settings.model_tip": "Empfehlung für den Start ist Gemini Helium mit Hydrogen als Ersatz. Gelistete Modelle können kostenpflichtig sein. Teste beide mit deinem eigenen API-Schlüssel. ChatGPT Plus enthält keinen API-Zugang.",
+    "settings.models_failed": "Katalog nicht verfügbar",
     "journal.btn_eval": "Faellige Prognosen jetzt auswerten",
     "journal.table_title": "Archivierte Prognosen",
     "journal.h5_title": "5-Handelstage-Bilanz (Live)",
@@ -525,7 +563,7 @@ const I18N = {
     "settings.prio_normal": "Normal (0)",
     "settings.prio_high": "Hoch (1)",
     "settings.po_high_action": "Bei Kaufen/Verkaufen automatisch hohe Prioritaet (1) verwenden",
-    "settings.base_url": "Web-UI-Adresse fuer klickbaren Link zum Lauf",
+    "settings.base_url": "Webadresse für Links in geplanten Benachrichtigungen",
     "settings.tr_enabled": "Trade-Republic Watch-Ordner automatisch ueberwachen",
     "settings.tr_disable_sold": "Komplett verkaufte Titel deaktivieren",
     "settings.tr_include_funds": "Auch ETFs / Fonds (FUND) importieren",
@@ -639,6 +677,8 @@ const state = {
   auth: null,
   data: null,
   selectedRunId: null,
+  journal: null,
+  journalRequest: 0,
   currentRun: null,
   llmModels: {
     gemini: { ok: false, live: false, models: [], error: "" },
@@ -728,7 +768,7 @@ function esc(value) {
 
 function safeUrl(url) {
   const u = String(url || "").trim();
-  return u.startsWith("https://") || u.startsWith("http://") ? u : "#";
+  return u.startsWith("https://") || u.startsWith("http://") ? esc(u) : "#";
 }
 
 function pad2(n) {
@@ -851,7 +891,7 @@ function statusBadge(status) {
     neutral: ["badge-muted", t("badge.neutral")],
     unklar: ["badge-warn", t("badge.unklar")],
   };
-  const [cls, label] = map[status] || ["badge-info", status || "-"];
+  const [cls, label] = Object.prototype.hasOwnProperty.call(map, status) ? map[status] : ["badge-info", status || "-"];
   return `<span class="badge ${cls}">${esc(label)}</span>`;
 }
 
@@ -987,7 +1027,13 @@ async function loadState({ preserveSettingsForm = false } = {}) {
     }
     renderHeader();
     renderRunsList();
-    renderJournal();
+    if (state.journal?.symbol || state.journal?.model) await loadJournal();
+    else {
+      state.journalRequest++;
+      state.journal = null;
+      document.getElementById("journal-more").disabled = false;
+      renderJournal();
+    }
     renderStocks();
     if (preserveSettingsForm) {
       renderSecretBadges();
@@ -1140,6 +1186,7 @@ function renderCurrentRun() {
       ${benchStr ? `<span>Benchmarks: ${esc(benchStr)}</span>` : ""}
       <span>${esc(rep.mode_label || "Observation mode")}</span>
     </div>
+    ${reportPerformance(run)}
     ${rep.error ? `<p class="badge badge-error">${esc(rep.error)}</p>` : `<p>${esc(rep.market_regime_summary || "")}</p>`}
   `;
 
@@ -1197,6 +1244,7 @@ function renderCurrentRun() {
                 ${st.is_portfolio_holding ? `<span class="badge badge-info">${esc(t("rep.holding"))}</span>` : `<span class="badge badge-muted">${esc(t("rep.watchlist"))}</span>`}
                 ${actionBadge(st.status)}
                 <div class="muted small mt-sm">${priceLine}</div>
+                ${st.reference_quote ? `<div class="small mt-sm">${esc(t("journal.quote"))} <strong>${esc(st.reference_quote.price)} ${esc(p.currency)}</strong> · ${esc(fmtDateTime(st.reference_quote.at))} · ${esc(quoteFeed(st.reference_quote.feed))}</div>` : ""}
               </div>
               <div class="score-box">
                 <div class="score-big">${st.evidence_score}/10 <span class="small muted">${esc(t("rep.score_label"))}</span></div>
@@ -1210,12 +1258,14 @@ function renderCurrentRun() {
             <div class="horizon-grid">
               <div class="horizon-box">
                 <h4>${esc(t("rep.h5_title"))} ${statusBadge(h5.direction)}</h4>
+                ${reportOutcome(run, st.symbol, 5)}
                 <div class="small"><strong>${esc(t("rep.catalyst"))}:</strong> ${esc(h5.catalyst_summary || "-")}</div>
                 <div class="small mt-sm">${esc(h5.thesis || "-")}</div>
                 <div class="muted small mt-sm"><strong>${esc(t("rep.priced_in"))}</strong> ${esc(h5.priced_in_assessment || "-")}</div>
               </div>
               <div class="horizon-box">
                 <h4>${esc(t("rep.h20_title"))} ${statusBadge(h20.direction)}</h4>
+                ${reportOutcome(run, st.symbol, 20)}
                 <div class="small"><strong>${esc(t("rep.driver"))}:</strong> ${esc(h20.catalyst_summary || "-")}</div>
                 <div class="small mt-sm">${esc(h20.thesis || "-")}</div>
                 <div class="muted small mt-sm"><strong>${esc(t("rep.context"))}:</strong> ${esc(h20.priced_in_assessment || "-")}</div>
@@ -1276,52 +1326,146 @@ function renderCurrentRun() {
 // TAB 2: FORECAST JOURNAL
 // ---------------------------------------------------------------------------
 
+function quoteFeed(feed) {
+  if (!feed || feed === "EOD") return t("journal.eod");
+  return feed.replace("delayed", t("journal.delayed"));
+}
+
+function journalPercent(value, signed = true) {
+  if (!Number.isFinite(value)) return "—";
+  const formatted = new Intl.NumberFormat(state.lang, {
+    minimumFractionDigits: 2, maximumFractionDigits: 2,
+    signDisplay: signed ? "exceptZero" : "never",
+  }).format(value);
+  const color = signed && value ? (value > 0 ? "up" : "down") : "";
+  return `<span class="journal-value ${color}">${formatted} %</span>`;
+}
+
+function forecastResult(f) {
+  if (!f) return "";
+  if (!f.reference_price) return esc(t("journal.no_price"));
+  if (f.outcome_return_pct == null) {
+    if (f.run_mode === "demo") return "Demo";
+    return esc(t(f.reference_symbol ? "journal.pending" : "journal.no_series"));
+  }
+  let label = "";
+  if (f.legacy_outcome) label = `<span class="badge badge-muted">${esc(t("journal.legacy"))}</span>`;
+  else if (f.outcome_hit != null) {
+    label = `<span class="badge ${f.outcome_hit ? "badge-ok" : "badge-error"}">${esc(t(f.outcome_hit ? "journal.hit" : "journal.miss"))}</span>`;
+  }
+  const basis = f.adjusted_reference_price;
+  const adjustment = basis && Math.abs(basis - f.reference_price) > 0.00005
+    ? `<div class="muted small">${esc(t("journal.adjusted"))} ${esc(basis)}</div>` : "";
+  return `${journalPercent(f.outcome_return_pct)} ${label}
+    <div class="muted small">${esc(f.outcome_price)} ${esc(f.reference_currency)} · ${esc(fmtDate(f.outcome_date))}</div>${adjustment}`;
+}
+
+function reportOutcome(run, symbol, horizon) {
+  if (run.mode !== "live") return "";
+  const f = (run.forecasts || []).find((item) => item.symbol === symbol && item.horizon_days === horizon);
+  if (!f) return "";
+  return `<div class="journal-result small">${forecastResult(f)}
+    ${f.strategy_return_pct == null ? "" : `<div>${esc(t("journal.strategy"))} <strong>${journalPercent(f.strategy_return_pct)}</strong></div>`}
+  </div>`;
+}
+
+function reportPerformance(run) {
+  if (run.mode !== "live" || run.status !== "ok") return "";
+  return `<div class="meta-strip">
+    <strong>${esc(t("journal.strategy"))}</strong>
+    ${[5, 20].map((days) => {
+      const metrics = run.forecast_stats?.[`h${days}d`] || {};
+      const label = days + (state.lang === "de" ? "T" : "D");
+      if (!metrics.strategy_count) return `<span>${label} · —</span>`;
+      return `<span>${label} · ${metrics.complete_runs ? journalPercent(metrics.strategy_return_pct) : esc(t("journal.pending"))}
+        (${esc(t("journal.hold"))} ${journalPercent(metrics.benchmark_return_pct)})</span>`;
+    }).join("")}
+  </div>`;
+}
+
+async function loadJournal(append = false) {
+  const symbol = document.getElementById("journal-symbol").value;
+  const model = document.getElementById("journal-model").value;
+  const params = new URLSearchParams({ symbol, model });
+  const previous = state.journal || state.data;
+  if (append && previous.forecasts.length) {
+    params.set("before", previous.forecasts[previous.forecasts.length - 1].id);
+  }
+  const requestId = ++state.journalRequest;
+  const button = document.getElementById("journal-more");
+  button.disabled = true;
+  try {
+    const page = await api(`/api/v1/forecasts?${params}`);
+    if (requestId !== state.journalRequest) return;
+    if (append) page.forecasts = previous.forecasts.concat(page.forecasts);
+    state.journal = { ...page, symbol, model };
+    renderJournal();
+  } catch (err) {
+    if (requestId !== state.journalRequest) return;
+    document.getElementById("journal-symbol").value = state.journal?.symbol || "";
+    document.getElementById("journal-model").value = state.journal?.model || "";
+    showToast(err.message, true);
+  } finally {
+    if (requestId === state.journalRequest) button.disabled = false;
+  }
+}
+
 function renderJournal() {
-  const st = state.data.forecast_stats || {};
-  const h5 = st.h5d || {};
-  const h20 = st.h20d || {};
+  const data = state.journal || state.data;
+  const symbols = state.data.forecast_symbols || [];
+  const selector = document.getElementById("journal-symbol");
+  selector.innerHTML = `<option value="">${esc(t("journal.all"))}</option>` +
+    symbols.map((s) => `<option value="${esc(s)}">${esc(s)}</option>`).join("");
+  selector.value = data.symbol || "";
+  const models = document.getElementById("journal-model");
+  models.innerHTML = `<option value="">${esc(t("journal.models"))}</option>` +
+    (state.data.forecast_models || []).map((s) => `<option value="${esc(s)}">${esc(s)}</option>`).join("");
+  models.value = data.model || "";
+  document.getElementById("journal-stats-cards").innerHTML = [5, 20].map((days) => {
+    const stats = data.forecast_stats[`h${days}d`];
+    return `<div class="card">
+      <h3>${esc(t(`journal.h${days}_title`))}${data.symbol ? ` · ${esc(data.symbol)}` : ""}</h3>
+      <div class="journal-metrics small">
+        <div>${esc(t("journal.hit_rate"))}<strong>${journalPercent(stats.hit_rate_pct, false)}</strong></div>
+        <div>${esc(t("journal.strategy"))}<strong>${journalPercent(stats.strategy_return_pct)}</strong></div>
+        <div>${esc(t("journal.hold"))}<strong>${journalPercent(stats.benchmark_return_pct)}</strong></div>
+      </div>
+      <div class="muted small">${esc(t("journal.sample", {
+        done: stats.evaluated_count, total: stats.total_live_forecasts,
+        directions: stats.directional_evaluated_count, runs: stats.complete_runs,
+      }))}</div>
+    </div>`;
+  }).join("");
 
-  document.getElementById("journal-stats-cards").innerHTML = `
-    <div class="card">
-      <h3>${esc(t("journal.h5_title"))}</h3>
-      <div class="small">${esc(t("journal.archived"))}: <strong>${h5.total_live_forecasts || 0}</strong> · ${esc(t("journal.evaluated"))}: <strong>${h5.evaluated_count || 0}</strong></div>
-      <div class="small mt-sm">${esc(t("journal.hit_rate"))}: <strong>${h5.hit_rate_pct !== null && h5.hit_rate_pct !== undefined ? `${h5.hit_rate_pct} %` : esc(t("journal.pending"))}</strong> · ${esc(t("journal.avg_ret"))}: <strong>${h5.avg_return_pct !== null && h5.avg_return_pct !== undefined ? `${h5.avg_return_pct} %` : "-"}</strong></div>
-    </div>
-    <div class="card">
-      <h3>${esc(t("journal.h20_title"))}</h3>
-      <div class="small">${esc(t("journal.archived"))}: <strong>${h20.total_live_forecasts || 0}</strong> · ${esc(t("journal.evaluated"))}: <strong>${h20.evaluated_count || 0}</strong></div>
-      <div class="small mt-sm">${esc(t("journal.hit_rate"))}: <strong>${h20.hit_rate_pct !== null && h20.hit_rate_pct !== undefined ? `${h20.hit_rate_pct} %` : esc(t("journal.pending"))}</strong> · ${esc(t("journal.avg_ret"))}: <strong>${h20.avg_return_pct !== null && h20.avg_return_pct !== undefined ? `${h20.avg_return_pct} %` : "-"}</strong></div>
-    </div>
-  `;
-
-  const rows = state.data.forecasts || [];
+  const rows = data.forecasts || [];
   const dUnit = state.lang === "de" ? "T" : "D";
+  const headers = ["briefing", "th_stock", "th_horizon", "th_ref", "th_out", "strategy"];
+  document.getElementById("journal-more").classList.toggle("hidden", !data.more);
   document.getElementById("journal-table-wrap").innerHTML = rows.length
-    ? `
-      <table>
-        <thead><tr><th>${esc(t("journal.th_date"))}</th><th>${esc(t("journal.th_stock"))}</th><th>${esc(t("journal.th_horizon"))}</th><th>${esc(t("journal.th_dir"))}</th><th>${esc(t("journal.th_score"))}</th><th>${esc(t("journal.th_ref"))}</th><th>${esc(t("journal.th_out"))}</th></tr></thead>
-        <tbody>
-          ${rows.map((f) => {
-            const outCell = f.outcome_return_pct !== null && f.outcome_return_pct !== undefined
-              ? `<strong>${f.outcome_return_pct > 0 ? "+" : ""}${f.outcome_return_pct} %</strong> (${f.outcome_price} ${esc(t("journal.on_date"))} ${esc(fmtDate(f.outcome_date))}) ${f.outcome_hit === 1 ? `<span class="badge badge-ok">${esc(t("journal.hit"))}</span>` : (f.outcome_hit === 0 ? `<span class="badge badge-error">${esc(t("journal.miss"))}</span>` : "")}`
-              : `<span class="muted">${esc(t("journal.pending"))}</span>`;
-            return `
-              <tr>
-                <td class="small mono">${esc(fmtDateTime(f.created_at))} <span class="badge badge-muted">${esc(f.run_mode)}</span></td>
-                <td><strong>${esc(f.symbol)}</strong></td>
-                <td>${f.horizon_days}${dUnit}</td>
-                <td>${statusBadge(f.direction)}</td>
-                <td>${f.evidence_score}/10</td>
-                <td class="small">${f.reference_price ?? "-"} ${esc(f.reference_currency || "")}</td>
-                <td class="small">${outCell}</td>
-              </tr>
-            `;
-          }).join("")}
-        </tbody>
-      </table>
-    `
+    ? `<table>
+        <thead><tr>${headers.map((h) => `<th scope="col">${esc(t(`journal.${h}`))}</th>`).join("")}</tr></thead>
+        <tbody>${rows.map((f) => `
+          <tr>
+            <td><a href="?run=${Number(f.run_id)}">#${Number(f.run_id)} · ${esc(fmtDateTime(f.created_at))}</a>
+              <div class="muted small">${esc(f.model_used)}</div></td>
+            <td><strong>${esc(f.symbol)}</strong> ${actionBadge(f.status)}
+              <div class="muted small">${esc(f.evidence_score)}/10</div></td>
+            <td><details><summary>${Number(f.horizon_days)}${dUnit} ${statusBadge(f.direction)}</summary>
+              <div class="small mt-sm">${esc(f.catalyst_summary || "—")}</div></details></td>
+            <td>${esc(f.reference_price ?? "—")} ${esc(f.reference_currency)}
+              <div class="muted small">${esc(fmtDateTime(f.quote_at || f.reference_date))}</div>
+              ${f.reference_price ? `<div class="muted small">${esc(quoteFeed(f.quote_feed))}</div>` : ""}</td>
+            <td>${forecastResult(f)}</td>
+            <td><strong>${journalPercent(f.strategy_return_pct)}</strong>
+              ${f.exposure_pct === 0 ? `<div class="muted small">${esc(t("journal.cash"))}</div>` : ""}</td>
+          </tr>`).join("")}</tbody>
+      </table>`
     : `<p class="muted small">${esc(t("journal.empty"))}</p>`;
 }
+
+document.getElementById("journal-symbol").addEventListener("change", () => loadJournal());
+document.getElementById("journal-model").addEventListener("change", () => loadJournal());
+document.getElementById("journal-more").addEventListener("click", () => loadJournal(true));
 
 // ---------------------------------------------------------------------------
 // TAB 3: PORTFOLIO & STOCKS
@@ -1331,9 +1475,9 @@ function renderStocks() {
   const d = state.data;
   const proj = d.eodhd_projection || {};
   const cap = proj.daily_cap || 20;
-  const eodOnly = proj.estimated_units_eod_only_with_3_ideas || 0;
-  const pct = Math.min(100, Math.round((eodOnly / cap) * 100));
-  const cls = eodOnly > cap ? "over" : (pct >= 80 ? "warn" : "");
+  const estimated = proj.estimated_units_eod_and_snapshots_with_3_ideas || 0;
+  const pct = Math.min(100, Math.round((estimated / cap) * 100));
+  const cls = estimated > cap ? "over" : (pct >= 80 ? "warn" : "");
 
   document.getElementById("stocks-budget-card").innerHTML = `
     <div class="eyebrow">${esc(t("stocks.budget_eyebrow"))}</div>
@@ -1343,7 +1487,7 @@ function renderStocks() {
       ${esc(t("stocks.budget_fx"))}
     </div>
     <div class="budget-bar-bg"><div class="budget-bar-fill ${cls}" style="width:${pct}%"></div></div>
-    <div class="muted small mono">${esc(t("stocks.budget_need"))}: <strong>${eodOnly} / ${cap} ${esc(t("stocks.budget_units"))}</strong></div>
+    <div class="muted small mono">${esc(t("stocks.budget_need"))}: <strong>${estimated} / ${cap} ${esc(t("stocks.budget_units"))}</strong></div>
   `;
 
   document.getElementById("import-dir-path").textContent = d.import_dir || "/import";
@@ -1464,8 +1608,10 @@ function renderStocks() {
 
 const FALLBACK_MODELS_BY_PROVIDER = {
   gemini: [
-    { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen (gemini-4-hydrogen)" },
-    { id: "gemini-4-argon", label: "Gemini 4 Argon (gemini-4-argon)" },
+    { id: "gemini-helium", label: "Gemini Helium (gemini-helium)" },
+    { id: "gemini-4-hydrogen", label: "Gemini Hydrogen (gemini-4-hydrogen)" },
+    { id: "gemini-4-neon", label: "Gemini Neon (gemini-4-neon)" },
+    { id: "gemini-4-carbon", label: "Gemini Carbon (gemini-4-carbon)" },
     { id: "gemini-3.8-flash", label: "Gemini 3.8 Flash (gemini-3.8-flash)" },
     { id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash-Lite (gemini-3.5-flash-lite)" },
   ],
@@ -1479,7 +1625,7 @@ const FALLBACK_MODELS_BY_PROVIDER = {
 
 function getProviderModelCatalog(provider) {
   const entry = state.llmModels && state.llmModels[provider];
-  if (entry && Array.isArray(entry.models) && entry.models.length > 0) {
+  if (entry && Array.isArray(entry.models) && (entry.live || entry.models.length > 0)) {
     return entry;
   }
   return { ok: false, live: false, models: FALLBACK_MODELS_BY_PROVIDER[provider] || [], error: "" };
@@ -1545,9 +1691,9 @@ function renderAiModelsStatus() {
   const n = state.llmModels.nvidia || {};
   const parts = [];
   if (g.live) parts.push(`Gemini: ${g.models.length}`);
-  else if (g.error) parts.push(`Gemini: ${t("settings.models_no_key")}`);
+  else if (g.error) parts.push(`Gemini: ${t(state.data.secrets.gemini_api_key.configured ? "settings.models_failed" : "settings.models_no_key")}`);
   if (n.live) parts.push(`NVIDIA NIM: ${n.models.length}`);
-  else if (n.error) parts.push(`NVIDIA NIM: ${t("settings.models_no_key")}`);
+  else if (n.error) parts.push(`NVIDIA NIM: ${t(state.data.secrets.nvidia_api_key.configured ? "settings.models_failed" : "settings.models_no_key")}`);
   el.textContent = parts.length ? `${t("settings.models_live")} · ${parts.join(" · ")}` : "";
 }
 
@@ -1596,7 +1742,6 @@ async function loadLlmModels({ refresh = false, preserveCurrentSelection = true 
   const prevFProv = document.getElementById("set-fallback-provider")?.value || "none";
   const prevPModel = preserveCurrentSelection ? getSelectedModelValue("set-model", "set-model-custom") : "";
   const prevFModel = preserveCurrentSelection ? getSelectedModelValue("set-fallback-model", "set-fallback-model-custom") : "";
-  const nBaseUrl = document.getElementById("set-nvidia-base-url")?.value?.trim() || "";
 
   if (statusEl) statusEl.textContent = t("settings.models_loading");
   if (refreshBtn) refreshBtn.disabled = true;
@@ -1604,7 +1749,6 @@ async function loadLlmModels({ refresh = false, preserveCurrentSelection = true 
   try {
     const qs = new URLSearchParams();
     if (refresh) qs.set("refresh", "1");
-    if (nBaseUrl) qs.set("base_url", nBaseUrl);
     const res = await api(`/api/v1/llm/models?${qs.toString()}`);
     if (res.gemini) state.llmModels.gemini = res.gemini;
     if (res.nvidia) state.llmModels.nvidia = res.nvidia;
@@ -1669,10 +1813,10 @@ function renderSettings() {
   document.getElementById("set-fallback-provider").value = fProv;
   document.getElementById("set-nvidia-base-url").value = s.nvidia_base_url || "https://integrate.api.nvidia.com/v1";
 
-  const pModel = s.llm_primary_model || (pProv === "nvidia" ? (s.nvidia_model || "nvidia/nemotron-3-ultra-550b-a55b") : (s.gemini_model || "gemini-3.8-flash"));
+  const pModel = s.llm_primary_model || (pProv === "nvidia" ? (s.nvidia_model || "nvidia/nemotron-3-ultra-550b-a55b") : (s.gemini_model || "gemini-helium"));
   const fModel = fProv === "none"
     ? ""
-    : (s.llm_fallback_model || (fProv === "nvidia" ? (s.nvidia_model || "nvidia/nemotron-3-ultra-550b-a55b") : (s.gemini_fallback_model || "gemini-3.5-flash-lite")));
+    : (s.llm_fallback_model || (fProv === "nvidia" ? (s.nvidia_model || "nvidia/nemotron-3-ultra-550b-a55b") : (s.gemini_fallback_model || "gemini-4-hydrogen")));
   populateModelSelect("set-model", "set-model-custom", pProv, pModel);
   populateModelSelect("set-fallback-model", "set-fallback-model-custom", fProv, fModel);
   document.getElementById("btn-test-fallback").disabled = fProv === "none";
@@ -1680,6 +1824,7 @@ function renderSettings() {
 
   document.getElementById("set-thinking").value = s.gemini_thinking_level || "HIGH";
   document.getElementById("set-llm-timeout").value = s.llm_timeout_minutes || 20;
+  document.getElementById("set-evidence-count").value = s.max_evidence_per_stock || 8;
   document.getElementById("set-eodhd-cap").value = s.eodhd_daily_units_cap || 20;
   document.getElementById("set-notify-enabled").checked = Boolean(s.notifications_enabled);
   document.getElementById("set-notify-mode").value = s.notify_mode || "daily_digest";
@@ -1943,6 +2088,7 @@ document.getElementById("btn-eval-forecasts").addEventListener("click", async ()
   try {
     const res = await api("/api/v1/forecasts/evaluate", { method: "POST", body: "{}" });
     await loadState();
+    if (state.selectedRunId) await selectRun(state.selectedRunId);
     showToast(t("toast.eval_done", { n: res.evaluated_count || 0 }));
   } catch (err) {
     showToast(`${err.message}`, true);
@@ -2091,6 +2237,7 @@ document.getElementById("settings-form").addEventListener("submit", async (e) =>
     nvidia_base_url: nBaseUrl,
     gemini_thinking_level: document.getElementById("set-thinking").value,
     llm_timeout_minutes: Number(document.getElementById("set-llm-timeout").value) || 20,
+    max_evidence_per_stock: Number(document.getElementById("set-evidence-count").value),
     eodhd_daily_units_cap: Number(document.getElementById("set-eodhd-cap").value),
     notifications_enabled: document.getElementById("set-notify-enabled").checked,
     notify_mode: document.getElementById("set-notify-mode").value,

@@ -74,7 +74,8 @@ def build_ssl_context() -> ssl.SSLContext:
 
 def _is_disallowed_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     return bool(
-        ip_obj.is_private
+        not ip_obj.is_global
+        or ip_obj.is_private
         or ip_obj.is_loopback
         or ip_obj.is_link_local
         or ip_obj.is_multicast
@@ -85,11 +86,19 @@ def _is_disallowed_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> 
 
 def validate_public_url(url: str, *, allow_private: bool = False) -> urllib.parse.ParseResult:
     """Prueft Schema (nur http/https) und blockiert private, Loopback- und Link-Local-Ziele (T24)."""
-    parsed = urllib.parse.urlparse((url or "").strip())
+    if "\\" in url or any(ord(c) < 33 or ord(c) == 127 for c in url):
+        raise UnsafeUrlError("Invalid characters in URL.")
+    try:
+        parsed = urllib.parse.urlparse(url)
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    except ValueError as exc:
+        raise UnsafeUrlError("Invalid URL or port.") from exc
     if parsed.scheme not in ("http", "https"):
         raise UnsafeUrlError(f"Nur http/https erlaubt, erhalten: {parsed.scheme!r}")
     if not parsed.hostname:
         raise UnsafeUrlError("Hostname fehlt in URL.")
+    if parsed.username is not None or "%" in parsed.hostname:
+        raise UnsafeUrlError("URL credentials and scoped hosts are not supported.")
 
     if allow_private:
         return parsed
@@ -100,27 +109,44 @@ def validate_public_url(url: str, *, allow_private: bool = False) -> urllib.pars
 
     try:
         ip_obj = ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
         if _is_disallowed_ip(ip_obj):
             raise UnsafeUrlError(f"Nicht-oeffentliche IP blockiert: {host}")
         return parsed
-    except ValueError:
-        pass
 
     try:
-        port = parsed.port or (443 if parsed.scheme == "https" else 80)
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    except socket.gaierror:
-        return parsed
+    except (socket.gaierror, UnicodeError) as exc:
+        raise UnsafeUrlError("Could not verify the public destination.") from exc
+    if not infos:
+        raise UnsafeUrlError("Could not verify the public destination.")
 
     for _, _, _, _, sockaddr in infos:
         try:
             ip_obj = ipaddress.ip_address(sockaddr[0])
-        except ValueError:
-            continue
+        except ValueError as exc:
+            raise UnsafeUrlError("Invalid destination address.") from exc
         if _is_disallowed_ip(ip_obj):
             raise UnsafeUrlError(f"Domain {host} loest auf interne IP {sockaddr[0]} auf.")
 
     return parsed
+
+
+def validate_api_base(url: str) -> None:
+    parsed = validate_public_url(url)
+    if parsed.scheme != "https" or parsed.query or parsed.fragment or parsed.params:
+        raise UnsafeUrlError("Use a public HTTPS API base URL without query parameters or fragments.")
+
+
+def _authenticated(url: str, headers: Dict[str, str]) -> bool:
+    if any(k.lower() in {"authorization", "cookie", "x-goog-api-key", "apca-api-key-id", "apca-api-secret-key"}
+           for k in headers):
+        return True
+    # EODHD expects the credential in the query string instead of a header.
+    params = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+    return any(k.lower() in {"api_token", "apikey", "api_key", "access_token"} for k in params)
 
 
 class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -130,6 +156,10 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
         absolute = urllib.parse.urljoin(req.full_url, newurl)
+        if req.data is not None or _authenticated(req.full_url, dict(req.header_items())):
+            raise UnsafeUrlError("Redirect blocked for authenticated request or request body.")
+        if req.type == "https" and urllib.parse.urlparse(absolute).scheme != "https":
+            raise UnsafeUrlError("HTTPS downgrade blocked.")
         validate_public_url(absolute, allow_private=self.allow_private)
         return super().redirect_request(req, fp, code, msg, headers, absolute)
 
@@ -149,6 +179,8 @@ def fetch_url(
     """Fuehrt einen begrenzten HTTP(S)-Request aus und liefert Status, Inhalt und Latenz."""
     if validate_ssrf:
         validate_public_url(url, allow_private=allow_private)
+    if _authenticated(url, headers or {}) and urllib.parse.urlparse(url).scheme != "https":
+        raise UnsafeUrlError("API keys require HTTPS.")
 
     req_headers: Dict[str, str] = {
         "User-Agent": USER_AGENT,
@@ -215,6 +247,8 @@ def fetch_sse_stream(
     """Liest eine SSRF-/TLS-gepruefte Server-Sent-Events-Antwort (oder JSON-Fallback) zeilenweise."""
     if validate_ssrf:
         validate_public_url(url, allow_private=allow_private)
+    if _authenticated(url, headers or {}) and urllib.parse.urlparse(url).scheme != "https":
+        raise UnsafeUrlError("API keys require HTTPS.")
 
     req_headers: Dict[str, str] = {
         "User-Agent": USER_AGENT,

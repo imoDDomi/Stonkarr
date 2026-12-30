@@ -527,6 +527,17 @@ code {
 /* --- Grids & Layouts --- */
 .layout-two-col { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 18px; align-items: start; }
 .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.journal-filter { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.journal-filter select { max-width: 16rem; }
+.journal-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr)); gap: 12px; margin: 14px 0; }
+.journal-metrics strong { display: block; font-size: 1.25rem; font-variant-numeric: tabular-nums; }
+.journal-value { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.journal-value.up { color: var(--ok-ink); }
+.journal-value.down { color: var(--err-ink); }
+.journal-result { padding-top: 8px; margin-top: 10px; border-top: 1px solid var(--line); }
+#journal-table-wrap td { vertical-align: top; }
+#journal-table-wrap details { max-width: 22rem; min-width: 8rem; white-space: normal; }
+#journal-table-wrap summary { cursor: pointer; }
 .grid-2-tight { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .stack { display: flex; flex-direction: column; gap: 14px; }
